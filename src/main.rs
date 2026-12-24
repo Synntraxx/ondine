@@ -1,0 +1,1881 @@
+//! Ondine : une interface pour piloter Spotify Soloist.
+
+// Pas de fenêtre de terminal pour la version installée ; elle reste avec `cargo run`.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod compte;
+mod defilement;
+mod fenetre;
+mod filtres;
+mod flou;
+mod images;
+mod infos;
+mod installation;
+mod menus;
+mod moteur;
+mod ondes;
+mod pages;
+mod plein_ecran;
+mod reglages;
+mod soloist;
+mod spectre;
+mod stockage;
+mod verre;
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use compte::{Collection, Compte, Connexion, Donnees, Objet, Source};
+use eframe::egui::{
+    self, Align, Align2, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId,
+    Frame, Image, Label, Layout, Margin, Pos2, Rect, RichText, ScrollArea, Sense, Shape, Slider,
+    Stroke, UiBuilder, Vec2, pos2, vec2,
+};
+use fenetre::squelette;
+use moteur::Moteur;
+use pages::{Action, Actions, Page};
+use reglages::{accent, filet, sur_accent};
+use soloist::{Artiste, Client, Etat, Morceau, Repetition, maintenant_ms};
+use spectre::{Niveaux, Spectre};
+
+const NOIR: Color32 = Color32::from_rgb(0, 0, 0);
+/// Voiles blancs transparents : le fond en verre se voit au travers.
+const SURVOL: Color32 = Color32::from_rgba_premultiplied(26, 26, 26, 26);
+const RAIL: Color32 = Color32::from_rgba_premultiplied(58, 58, 58, 58);
+const FILET: Color32 = Color32::from_rgba_premultiplied(34, 34, 34, 34);
+const MENU: Color32 = Color32::from_rgb(34, 31, 35);
+const HAUTEUR_BARRE: f32 = 88.0;
+/// Rythme des animations, vers 60 images/s. En dessous de 17 ms, egui redessine aussi vite que l'écran le permet.
+const IMAGE: Duration = Duration::from_millis(17);
+const TEXTE: Color32 = Color32::from_rgb(245, 241, 238);
+const DISCRET: Color32 = Color32::from_rgb(184, 178, 181);
+/// Coins des boutons, des lignes survolées et du champ de recherche.
+const ARRONDI: u8 = 10;
+/// Coins des boutons avec du texte.
+const ARRONDI_BOUTON: u8 = 7;
+
+/// Police demi-grasse, pour les titres.
+fn titre(taille: f32) -> FontId {
+    FontId::new(taille, FontFamily::Name("titre".into()))
+}
+
+/// Ouvrir directement la page d'un artiste : lecteur.exe spotify:artist:…
+fn artiste_demande() -> Option<Collection> {
+    let arguments: Vec<String> = std::env::args().collect();
+    arguments.iter().enumerate().find_map(|(i, uri)| {
+        Collection::artiste(&Artiste {
+            // Son nom peut suivre : lecteur.exe spotify:artist:… Booba
+            nom: arguments.get(i + 1).cloned().unwrap_or("Artiste".into()),
+            uri: uri.clone(),
+        })
+    })
+}
+
+struct Ondine {
+    client: Client,
+    compte: Compte,
+    page: Page,
+    /// Pages précédentes, pour le bouton retour.
+    chemin: Vec<Page>,
+    /// Pages quittées avec retour, pour y revenir.
+    avenir: Vec<Page>,
+    plein_ecran: bool,
+    /// La fenêtre était-elle agrandie avant le plein écran ?
+    agrandie_avant: bool,
+    fond: verre::Fond,
+    /// Texte tapé, et moment de la dernière frappe s'il reste à chercher.
+    recherche: String,
+    frappe: Option<Instant>,
+    client_id: String,
+    /// Morceaux dont on a déjà demandé s'ils sont aimés.
+    verifies: HashSet<String>,
+    /// Valeurs des curseurs pendant qu'on les déplace.
+    position_voulue: Option<u64>,
+    volume: Volume,
+    /// Volume à remettre quand on quitte le mode muet.
+    avant_muet: Option<f32>,
+    /// Dernière playlist vue en lecture.
+    contexte: String,
+    spectre: Spectre,
+    /// Hauteurs du spectre pour cette image.
+    niveaux: Niveaux,
+    /// Playlist dont on demande la suppression, en attendant la réponse.
+    a_supprimer: Option<Collection>,
+    /// Recherches passées, la dernière en premier, et la date de celle-ci.
+    recherches: Vec<String>,
+    derniere_recherche: Option<Instant>,
+    memoire: Arc<AtomicU64>,
+    mesures: Mesures,
+}
+
+/// Le volume glisse vers sa cible au lieu de sauter d'un coup.
+struct Volume {
+    actuel: f32,
+    cible: Option<f32>,
+    dernier_envoi: Instant,
+}
+
+impl Ondine {
+    /// `soloist` : chemin du lecteur, ou rien en mode démo.
+    fn new(
+        cc: &eframe::CreationContext<'_>,
+        soloist: Option<PathBuf>,
+        memoire: Arc<AtomicU64>,
+    ) -> Self {
+        let demo = soloist.is_none();
+        charger_polices(&cc.egui_ctx);
+        appliquer_style(&cc.egui_ctx);
+        let (client, compte) = if demo {
+            (Client::demo(), Compte::demo())
+        } else {
+            let ctx = cc.egui_ctx.clone();
+            let client = Client::demarrer(move || ctx.request_repaint());
+            let ctx = cc.egui_ctx.clone();
+            let compte = Compte::demarrer(client.clone(), move || ctx.request_repaint());
+            (client, compte)
+        };
+        let client_id = if demo {
+            String::new()
+        } else {
+            compte::client_id_enregistre().unwrap_or_default()
+        };
+        // Pratique pour travailler sur une page précise : --demo --aimes ou --demo --artiste
+        let option = |nom: &str| demo && std::env::args().any(|a| a == nom);
+        let page = if option("--aimes") {
+            Page::Aimes
+        } else if option("--artiste") {
+            Page::Artiste(Compte::artiste_demo())
+        } else if !demo && std::env::args().any(|a| a == "--connexion") {
+            // Lancée par l'assistant : on enchaîne sur la connexion à Spotify.
+            if !client_id.is_empty() {
+                compte.connecter(&client_id);
+            }
+            Page::Compte
+        } else if let Some(artiste) = artiste_demande() {
+            compte.charger_artiste(&artiste);
+            compte.charger_infos(&artiste);
+            Page::Artiste(artiste)
+        } else {
+            Page::Accueil
+        };
+        Self {
+            client,
+            compte,
+            page,
+            chemin: Vec::new(),
+            avenir: Vec::new(),
+            // Pour travailler sur cette vue sans occuper l'écran : --demo --plein
+            plein_ecran: option("--plein"),
+            agrandie_avant: false,
+            fond: verre::Fond::new(cc),
+            recherche: String::new(),
+            frappe: None,
+            client_id,
+            verifies: HashSet::new(),
+            position_voulue: None,
+            volume: Volume {
+                actuel: 0.0,
+                cible: None,
+                dernier_envoi: Instant::now(),
+            },
+            avant_muet: None,
+            contexte: String::new(),
+            spectre: Spectre::demarrer(soloist),
+            niveaux: Niveaux::default(),
+            a_supprimer: None,
+            recherches: stockage::lire("recherches").unwrap_or_default(),
+            derniere_recherche: None,
+            memoire,
+            mesures: Mesures::new(),
+        }
+    }
+
+    /// Barre du bas : progression sur toute la largeur, puis morceau, commandes et volume.
+    fn barre_lecture(
+        &mut self,
+        ui: &mut egui::Ui,
+        etat: &Etat,
+        donnees: &Donnees,
+        actions: &mut Actions,
+    ) {
+        let tout = ui.max_rect();
+        let place_spectre = reglages::actuels().spectre_place;
+        if place_spectre == ondes::Place::Entier {
+            // Derrière tout le reste.
+            self.dessiner_spectre(ui, tout.with_min_y(tout.top() + 8.0), true);
+        }
+        let position = self.position(etat);
+        let zone = Rect::from_min_max(tout.min + vec2(22.0, 8.0), tout.max - vec2(26.0, 2.0));
+
+        let gauche = zone.with_max_x(zone.left() + (zone.width() * 0.32).min(360.0));
+        let droite = zone.with_min_x(zone.right() - (zone.width() * 0.34).min(400.0));
+        let centre = Rect::from_center_size(zone.center(), vec2(228.0, 48.0));
+
+        if let Some(morceau) = &etat.morceau {
+            let image = Rect::from_min_size(
+                pos2(gauche.left(), gauche.center().y - 26.0),
+                Vec2::splat(52.0),
+            );
+            // Posé avant le cœur, qui garde ainsi la priorité sur les clics.
+            let id = egui::Id::unique("morceau en cours");
+            let reponse = ui.interact(gauche, id, Sense::click());
+            menus::morceau(&reponse, morceau, None, donnees, actions);
+            peindre_pochette(ui, morceau.vignette.as_deref(), image, 8);
+            let texte = Rect::from_min_max(
+                pos2(image.right() + 14.0, gauche.top()),
+                gauche.max - vec2(44.0, 0.0),
+            );
+            deux_lignes(ui, texte, &morceau.titre, &morceau.artistes, TEXTE);
+            if donnees.connexion == Connexion::Connecte {
+                let zone_coeur = Rect::from_center_size(
+                    pos2(gauche.right() - 20.0, gauche.center().y),
+                    Vec2::splat(34.0),
+                );
+                let aime = donnees.aimes.get(&morceau.uri).copied().unwrap_or(false);
+                let mut enfant = ui.new_child(UiBuilder::new().max_rect(zone_coeur));
+                if coeur(&mut enfant, aime) {
+                    actions.push(Action::Aimer(Objet::Morceau(morceau.clone()), !aime));
+                }
+            }
+        }
+
+        let mut commandes = ui.new_child(UiBuilder::new().max_rect(centre));
+        commandes.add_enabled_ui(etat.morceau.is_some(), |ui| self.boutons(ui, etat));
+
+        self.molette_volume(ui, etat, droite);
+        let mut reglages = ui.new_child(
+            UiBuilder::new()
+                .max_rect(droite)
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+        let aide = "Plein écran (F11)";
+        if bouton(&mut reglages, Icone::PleinEcran, 32.0, None, TEXTE, aide) {
+            self.basculer_plein_ecran(reglages.ctx());
+        }
+        self.volume(&mut reglages, etat);
+        reglages.add_space(8.0);
+        let duree = etat.morceau.as_ref().map_or(0, |m| m.duree_ms);
+        let temps = if etat.bloque(maintenant_ms()) {
+            "Titre bloqué".to_string()
+        } else if etat.charge(maintenant_ms()) {
+            "Chargement…".to_string()
+        } else {
+            format!("{} / {}", minutes(position), minutes(duree))
+        };
+        let reponse = reglages.label(RichText::new(temps).size(12.0).color(DISCRET));
+        if etat.bloque(maintenant_ms()) {
+            reponse.on_hover_text(
+                "Spotify n'envoie pas la suite de ce titre. Essaie un titre déjà écouté, \
+                 ou attends un peu.",
+            );
+        }
+        reglages.add_space(10.0);
+        let largeur = reglages.available_width().min(96.0);
+        if largeur > 30.0 && place_spectre == ondes::Place::Petit && !reglages::leger() {
+            let (zone, _) = reglages.allocate_exact_size(vec2(largeur, 30.0), Sense::hover());
+            self.dessiner_spectre(ui, zone, false);
+        }
+    }
+
+    /// Les boutons de lecture, dans l'ordre choisi dans les réglages.
+    fn boutons(&self, ui: &mut egui::Ui, etat: &Etat) {
+        const ESPACE: f32 = 12.0;
+        let teinte = |actif: bool| if actif { accent() } else { DISCRET };
+        let reglages = reglages::actuels();
+        let visibles: Vec<&str> = reglages
+            .commandes
+            .iter()
+            .filter(|cle| !reglages.commandes_cachees.contains(cle))
+            .map(String::as_str)
+            .collect();
+        let occupe: f32 = visibles
+            .iter()
+            .map(|cle| if *cle == "lecture" { 44.0 } else { 34.0 } + ESPACE)
+            .sum();
+        ui.allocate_ui_with_layout(
+            vec2(228.0, 48.0),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = ESPACE;
+                // Ceux qui restent sont centrés.
+                ui.add_space(((228.0 + ESPACE - occupe) / 2.0).max(0.0));
+                for cle in visibles {
+                    match cle {
+                        "aleatoire" => {
+                            let couleur = teinte(etat.aleatoire);
+                            let aide = "Lecture aléatoire";
+                            if bouton(ui, Icone::Aleatoire, 34.0, None, couleur, aide) {
+                                self.client.regler_aleatoire(!etat.aleatoire);
+                            }
+                        }
+                        "precedent" => {
+                            let aide = "Morceau précédent";
+                            if bouton(ui, Icone::Precedent, 34.0, None, TEXTE, aide) {
+                                self.client.envoyer("skip_prev");
+                            }
+                        }
+                        "lecture" => {
+                            let (icone, commande, aide) = if etat.en_lecture {
+                                (Icone::Pause, "pause", "Pause")
+                            } else {
+                                (Icone::Lecture, "play", "Lecture")
+                            };
+                            if bouton(ui, icone, 44.0, Some(TEXTE), NOIR, aide) {
+                                self.client.envoyer(commande);
+                            }
+                        }
+                        "suivant" => {
+                            let aide = "Morceau suivant";
+                            if bouton(ui, Icone::Suivant, 34.0, None, TEXTE, aide) {
+                                self.client.envoyer("skip_next");
+                            }
+                        }
+                        _ => {
+                            let (icone, suivante, aide) = match etat.repetition {
+                                Repetition::Non => {
+                                    (Icone::Repeter, Repetition::Contexte, "Répéter la liste")
+                                }
+                                Repetition::Contexte => {
+                                    (Icone::Repeter, Repetition::Morceau, "Répéter le morceau")
+                                }
+                                Repetition::Morceau => {
+                                    (Icone::RepeterUn, Repetition::Non, "Ne plus répéter")
+                                }
+                            };
+                            let couleur = teinte(etat.repetition != Repetition::Non);
+                            if bouton(ui, icone, 34.0, None, couleur, aide) {
+                                self.client.regler_repetition(suivante);
+                            }
+                        }
+                    }
+                }
+            },
+        );
+    }
+
+    /// Position affichée : celle qu'on est en train de choisir, sinon la vraie.
+    fn position(&self, etat: &Etat) -> u64 {
+        self.position_voulue
+            .unwrap_or_else(|| etat.position_ms(maintenant_ms()))
+    }
+
+    /// Barre de progression, sur toute la largeur. Renvoie la position affichée.
+    fn progression(&mut self, ui: &egui::Ui, etat: &Etat, zone: Rect) -> u64 {
+        let duree = etat.morceau.as_ref().map_or(0, |m| m.duree_ms);
+        let id = egui::Id::unique("progression");
+        // Bien plus haute que la ligne dessinée : pas besoin de viser au pixel près.
+        let sensible = zone.with_min_y(zone.top() - 10.0);
+        let reponse = ui.interact(sensible, id, Sense::click_and_drag());
+        reponse.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Slider, true, "Position dans le morceau")
+        });
+        if duree > 0
+            && (reponse.dragged() || reponse.clicked())
+            && let Some(souris) = reponse.interact_pointer_pos()
+        {
+            let part = ((souris.x - zone.left()) / zone.width()).clamp(0.0, 1.0);
+            self.position_voulue = Some((part * duree as f32) as u64);
+        }
+        // On n'envoie la position qu'une fois la souris relâchée.
+        if !reponse.dragged()
+            && let Some(voulue) = self.position_voulue.take()
+        {
+            self.client.aller_a(voulue);
+        }
+        let position = self.position(etat);
+
+        let part = position as f32 / duree.max(1) as f32;
+        let x = zone.left() + part.min(1.0) * zone.width();
+        let actif = duree > 0 && (reponse.hovered() || reponse.dragged());
+        let ligne = zone.with_max_y(zone.top() + if actif { 6.0 } else { 3.0 });
+        ui.painter().rect_filled(ligne, 0, RAIL);
+        ui.painter()
+            .rect_filled(ligne.with_max_x(x), 0, self.fond.couleur());
+        if actif {
+            // La boule est centrée sur la ligne, et dépasse donc un peu au-dessus de la barre.
+            let x = x.clamp(zone.left() + 6.0, zone.right() - 6.0);
+            let calque = egui::LayerId::new(egui::Order::Middle, id);
+            ui.ctx()
+                .layer_painter(calque)
+                .circle_filled(pos2(x, ligne.center().y), 6.0, TEXTE);
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        position
+    }
+
+    fn dessiner_spectre(&self, ui: &egui::Ui, zone: Rect, entier: bool) {
+        if !reglages::leger() {
+            let forme = reglages::actuels().spectre_forme;
+            ondes::peindre(ui, zone, &self.niveaux, forme, self.fond.couleur(), entier);
+        }
+    }
+
+    /// Met à jour les hauteurs du spectre, une fois par image.
+    fn suivre_spectre(&mut self, ui: &egui::Ui, etat: &Etat) {
+        let r = reglages::actuels();
+        let visible = !r.leger && (r.spectre_place != ondes::Place::Cache || r.mini_spectre);
+        let (temps, dt) = ui.input(|i| (i.time, i.stable_dt.min(0.1)));
+        // S'il ne se voit nulle part, le son n'est plus écouté du tout.
+        self.niveaux = *self.spectre.animer(etat.en_lecture && visible, temps, dt);
+        // Les barres finissent de retomber après une pause.
+        if visible && self.niveaux.iter().any(|n| *n > 0.01) {
+            ui.ctx().request_repaint_after(IMAGE);
+        }
+    }
+
+    /// Molette au-dessus du volume : 4 % par cran.
+    fn molette_volume(&mut self, ui: &egui::Ui, etat: &Etat, zone: Rect) {
+        if !etat.connecte || !ui.rect_contains_pointer(zone) {
+            return;
+        }
+        let crans: f32 = ui.input(|i| {
+            i.events
+                .iter()
+                .map(|e| match e {
+                    egui::Event::MouseWheel { unit, delta, .. } => match unit {
+                        egui::MouseWheelUnit::Point => delta.y / 50.0,
+                        _ => delta.y,
+                    },
+                    _ => 0.0,
+                })
+                .sum()
+        });
+        if crans != 0.0 {
+            let depart = self.volume.cible.unwrap_or(f32::from(etat.volume));
+            self.volume.cible = Some((depart + crans * 4.0).clamp(0.0, 100.0));
+        }
+    }
+
+    /// Rapproche le volume de sa cible, par petits pas envoyés à Soloist.
+    fn animer_volume(&mut self, ctx: &egui::Context, etat: &Etat) {
+        const PAS: Duration = Duration::from_millis(50);
+        let v = &mut self.volume;
+        let Some(cible) = v.cible else {
+            v.actuel = f32::from(etat.volume);
+            return;
+        };
+        if v.dernier_envoi.elapsed() >= PAS {
+            let ecart = cible - v.actuel;
+            if ecart.abs() < 0.5 {
+                // Arrivé : on attend un peu la confirmation de Soloist avant de le suivre.
+                let confirme = etat.volume == cible.round() as u8;
+                if confirme || v.dernier_envoi.elapsed() > Duration::from_secs(1) {
+                    v.cible = None;
+                }
+            } else {
+                let avance = (ecart * 0.3).abs().max(1.0).min(ecart.abs());
+                v.actuel += avance.copysign(ecart);
+                self.client.regler_volume(v.actuel.round() as u8);
+                v.dernier_envoi = Instant::now();
+            }
+        }
+        ctx.request_repaint_after(IMAGE);
+    }
+
+    fn volume(&mut self, ui: &mut egui::Ui, etat: &Etat) {
+        // On montre la cible : le curseur répond tout de suite, le son suit en douceur.
+        let mut volume = self.volume.cible.unwrap_or(f32::from(etat.volume));
+        ui.spacing_mut().slider_width = 110.0;
+        let valeur = RichText::new(format!("{volume:.0}"))
+            .size(11.5)
+            .color(DISCRET);
+        ui.add_sized([26.0, 18.0], Label::new(valeur));
+        let reponse = curseur(
+            ui,
+            &mut volume,
+            0.0..=100.0,
+            etat.connecte,
+            self.fond.couleur(),
+        );
+        if reponse.changed() {
+            self.volume.cible = Some(volume);
+        }
+        let (niveau, aide) = match volume {
+            v if v < 1.0 => (0, "Remettre le son"),
+            v if v < 50.0 => (1, "Couper le son"),
+            _ => (2, "Couper le son"),
+        };
+        ui.add_enabled_ui(etat.connecte, |ui| {
+            if bouton(ui, Icone::Volume(niveau), 30.0, None, DISCRET, aide) {
+                self.basculer_muet(volume);
+            }
+        });
+    }
+
+    /// Coupe ou remet le son tout de suite, sans glisser.
+    fn basculer_muet(&mut self, volume: f32) {
+        let nouveau = if volume >= 1.0 {
+            self.avant_muet = Some(volume);
+            0.0
+        } else {
+            self.avant_muet.take().unwrap_or(40.0)
+        };
+        self.volume.cible = Some(nouveau);
+        self.volume.actuel = nouveau;
+        self.volume.dernier_envoi = Instant::now();
+        self.client.regler_volume(nouveau.round() as u8);
+    }
+
+    /// Lance la recherche une fois que l'utilisateur a fini de taper.
+    fn suivre_recherche(&mut self, ui: &egui::Ui) {
+        const PAUSE: Duration = Duration::from_millis(700);
+        let Some(frappe) = self.frappe else { return };
+        if frappe.elapsed() < PAUSE {
+            ui.ctx().request_repaint_after(PAUSE);
+            return;
+        }
+        self.frappe = None;
+        let texte = self.recherche.trim();
+        if texte.chars().count() >= 2 {
+            self.compte.chercher(texte);
+            if reglages::actuels().garder_recherches {
+                // Même mot, encore en train d'être tapé ?
+                let suite = self
+                    .derniere_recherche
+                    .is_some_and(|quand| quand.elapsed() < Duration::from_secs(8));
+                noter_recherche(&mut self.recherches, texte, suite);
+                self.derniere_recherche = Some(Instant::now());
+                stockage::ecrire("recherches", &self.recherches);
+            }
+        }
+    }
+
+    fn aller_vers(&mut self, page: Page) {
+        if page != self.page {
+            self.avenir.clear();
+            self.chemin.push(std::mem::replace(&mut self.page, page));
+            // Trente pages en arrière suffisent largement.
+            if self.chemin.len() > 30 {
+                self.chemin.remove(0);
+            }
+        }
+    }
+
+    fn executer(&mut self, ctx: &egui::Context, action: Action, appareil: &str) {
+        let connecte = self.compte.donnees.lock().unwrap().connexion == Connexion::Connecte;
+        match action {
+            Action::Ouvrir(page) => {
+                if let Page::Artiste(artiste) = &page {
+                    self.compte.charger_artiste(artiste);
+                    self.compte.charger_infos(artiste);
+                    // Savoir si on le suit demande la nouvelle autorisation.
+                    let permis = self.compte.donnees.lock().unwrap().peut_modifier;
+                    if permis && self.verifies.insert(artiste.uri.clone()) {
+                        self.compte.verifier(&artiste.uri);
+                    }
+                }
+                self.aller_vers(page);
+            }
+            Action::Retour => {
+                if let Some(page) = self.chemin.pop() {
+                    self.avenir.push(std::mem::replace(&mut self.page, page));
+                }
+            }
+            Action::Avancer => {
+                if let Some(page) = self.avenir.pop() {
+                    self.chemin.push(std::mem::replace(&mut self.page, page));
+                }
+            }
+            Action::Jouer(uri) => self.client.jouer(&uri),
+            Action::JouerAleatoire(uri) => {
+                self.client.regler_aleatoire(true);
+                self.client.jouer(&uri);
+                // Redit après : sans rien en lecture, le premier réglage peut se perdre.
+                self.client.regler_aleatoire(true);
+            }
+            Action::JouerDans { contexte, depart } => {
+                self.compte.lire_contexte(&contexte, &depart, appareil);
+            }
+            Action::JouerTout(uri) => self.compte.lire_tout(&uri, appareil),
+            Action::AjouterA(playlist, morceau) => self.compte.ajouter(playlist, morceau),
+            Action::RetirerDe(playlist, morceau) => self.compte.retirer(playlist, morceau),
+            Action::DemanderSuppression(playlist) => self.a_supprimer = Some(playlist),
+            Action::Supprimer(playlist) => {
+                // On quitte sa page, et on n'y revient pas avec les flèches.
+                let autre = |p: &Page| !matches!(p, Page::Playlist(c) if c.id == playlist.id);
+                self.chemin.retain(autre);
+                self.avenir.retain(autre);
+                if !autre(&self.page) {
+                    self.page = self.chemin.pop().unwrap_or(Page::Accueil);
+                }
+                self.compte.supprimer(playlist);
+            }
+            Action::Rechercher(texte) => {
+                self.compte.chercher(&texte);
+                self.recherche = texte;
+                self.aller_vers(Page::Recherche);
+            }
+            Action::OublierRecherche(texte) => {
+                self.recherches.retain(|r| *r != texte);
+                stockage::ecrire("recherches", &self.recherches);
+            }
+            Action::OublierRecherches => {
+                self.recherches.clear();
+                stockage::ecrire("recherches", &self.recherches);
+            }
+            Action::JouerSuite(uris) => self.compte.lire_morceaux(uris, appareil),
+            Action::MettreEnFile(uri) => self.client.mettre_en_file(&uri),
+            Action::Aimer(objet, aime) if connecte => self.compte.aimer(objet, aime),
+            Action::Aimer(..) => {}
+            Action::Charger(source) => self.compte.charger(&source),
+            Action::Reessayer(source) => self.compte.reessayer(&source),
+            Action::Reparer => {
+                if installation::reparer().is_ok() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+            Action::Connecter => self.compte.connecter(&self.client_id),
+            Action::AnnulerConnexion => self.compte.annuler_connexion(),
+            Action::Deconnecter => {
+                self.verifies.clear();
+                self.recherches.clear();
+                self.compte.deconnecter();
+            }
+            Action::Actualiser => self.compte.actualiser(),
+        }
+    }
+
+    /// « Supprimer cette playlist ? » : rien ne part sans un clic sur le bouton.
+    fn confirmer_suppression(&mut self, ui: &egui::Ui, donnees: &Donnees, actions: &mut Actions) {
+        let Some(playlist) = &self.a_supprimer else {
+            return;
+        };
+        let a_moi = donnees.a_moi(playlist);
+        let cadre = Frame::NONE
+            .fill(MENU)
+            .stroke(Stroke::new(1.0, filet()))
+            .corner_radius(CornerRadius::same(14))
+            .inner_margin(Margin::same(22));
+        let mut fini = false;
+        let fenetre = egui::Modal::new(egui::Id::unique("suppression"))
+            .frame(cadre)
+            .show(ui.ctx(), |ui| {
+                ui.set_width(380.0);
+                let (question, detail, oui) = if a_moi {
+                    (
+                        format!("Supprimer « {} » ?", playlist.nom),
+                        "Elle disparaîtra de ton compte Spotify, sur tous tes appareils. Tu pourras la récupérer pendant 90 jours sur le site de Spotify.",
+                        "Supprimer",
+                    )
+                } else {
+                    (
+                        format!("Retirer « {} » ?", playlist.nom),
+                        "Elle n'est pas à toi : elle quittera seulement ta bibliothèque, sur tous tes appareils.",
+                        "Retirer",
+                    )
+                };
+                ui.label(RichText::new(question).font(titre(18.0)));
+                ui.add_space(6.0);
+                ui.label(RichText::new(detail).color(DISCRET));
+                ui.add_space(14.0);
+                if !donnees.peut_modifier {
+                    ui.label("Spotify doit d'abord t'autoriser à modifier tes playlists.");
+                    ui.add_space(10.0);
+                }
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if donnees.peut_modifier {
+                        if pages::bouton_texte(ui, oui, true) {
+                            actions.push(Action::Supprimer(playlist.clone()));
+                            fini = true;
+                        }
+                    } else if pages::bouton_texte(ui, "Autoriser", true) {
+                        actions.push(Action::Connecter);
+                        fini = true;
+                    }
+                    if pages::bouton_texte(ui, "Annuler", false) {
+                        fini = true;
+                    }
+                });
+            });
+        if fini || fenetre.should_close() {
+            self.a_supprimer = None;
+        }
+    }
+
+    fn page_centrale(
+        &mut self,
+        ui: &mut egui::Ui,
+        etat: &Etat,
+        donnees: &Donnees,
+        actions: &mut Actions,
+    ) {
+        let panne = moteur::panne().filter(|_| !etat.connecte);
+        let alerte = if let Some(panne) = panne {
+            Some(panne.to_string())
+        } else if !etat.connecte {
+            Some("Démarrage de Soloist… Si ce message reste, vérifie que son dossier est à côté d'Ondine.".into())
+        } else if !etat.compte_relie {
+            Some("Choisis « Lecteur Rust » dans la liste des appareils de l'appli Spotify.".into())
+        } else {
+            etat.erreur.as_ref().map(|e| format!("Soloist : {e}"))
+        };
+        for texte in alerte.iter().chain(&donnees.erreur) {
+            ui.label(RichText::new(texte).color(accent()));
+            ui.add_space(8.0);
+        }
+
+        if panne.is_some() {
+            if pages::bouton_texte(ui, "Réparer", true) {
+                actions.push(Action::Reparer);
+            }
+            ui.add_space(12.0);
+        }
+
+        if let Some((message, quand)) = &donnees.info
+            && quand.elapsed() < Duration::from_secs(4)
+        {
+            ui.label(RichText::new(message).color(accent()));
+            ui.add_space(8.0);
+            ui.ctx().request_repaint_after(Duration::from_secs(4));
+        }
+
+        match &self.page {
+            Page::Accueil => pages::accueil(ui, etat, donnees, actions),
+            Page::Compte => pages::compte(ui, donnees, &mut self.client_id, actions),
+            Page::Reglages => reglages::page(ui, &self.recherches, actions),
+            Page::Recherche => pages::recherche(ui, etat, donnees, actions),
+            Page::Albums => pages::albums(ui, donnees, actions),
+            Page::Aimes => pages::liste(ui, Source::Aimes, None, etat, donnees, actions),
+            Page::Artiste(a) => pages::artiste(ui, a, etat, donnees, actions),
+            Page::Playlist(p) => {
+                let source = Source::Playlist(p.id.clone());
+                pages::liste(ui, source, Some(p), etat, donnees, actions);
+            }
+            Page::Album(a) => {
+                let source = Source::Album(a.id.clone());
+                pages::liste(ui, source, Some(a), etat, donnees, actions);
+            }
+        }
+    }
+}
+
+/// Compte les images par seconde. Avec la variable ONDINE_MESURE, les écrit aussi dans le
+/// terminal, avec l'état du spectre.
+struct Mesures {
+    active: bool,
+    /// Résultat de la dernière seconde.
+    par_seconde: f32,
+    images: u32,
+    debut: Instant,
+}
+
+impl Mesures {
+    fn new() -> Self {
+        Self {
+            active: std::env::var_os("ONDINE_MESURE").is_some(),
+            par_seconde: 0.0,
+            images: 0,
+            debut: Instant::now(),
+        }
+    }
+
+    fn image(&mut self, spectre: &Spectre) {
+        self.images += 1;
+        let duree = self.debut.elapsed().as_secs_f32();
+        if duree >= 1.0 {
+            self.par_seconde = self.images as f32 / duree;
+            if self.active {
+                eprintln!(
+                    "{:.0} images/s, spectre {:.2}, {}",
+                    self.par_seconde,
+                    spectre.niveau(),
+                    spectre.diagnostic()
+                );
+            }
+            self.images = 0;
+            self.debut = Instant::now();
+        }
+    }
+}
+
+impl eframe::App for Ondine {
+    /// Rien d'opaque sous le dessin : c'est ce qui laisse voir le verre.
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.mesures.image(&self.spectre);
+        let etat = self.client.etat.lock().unwrap().clone();
+        if etat.contexte != self.contexte {
+            self.contexte = etat.contexte.clone();
+            if self.contexte.starts_with("spotify:playlist:") {
+                self.compte.playlist_jouee(&self.contexte);
+            }
+        }
+        reglages::enregistrer(ui.ctx());
+        self.suivre_spectre(ui, &etat);
+        self.suivre_recherche(ui);
+        self.animer_volume(ui.ctx(), &etat);
+        let partage = self.compte.donnees.clone();
+        let mut actions = Actions::new();
+        let donnees = partage.lock().unwrap();
+        if self.client_id.is_empty() && !donnees.client_id.is_empty() {
+            self.client_id = donnees.client_id.clone();
+        }
+
+        // Espace = lecture / pause.
+        // Sauf si un champ de texte ou un bouton a le focus.
+        if etat.morceau.is_some()
+            && ui.ctx().memory(|m| m.focused().is_none())
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space))
+        {
+            self.client
+                .envoyer(if etat.en_lecture { "pause" } else { "play" });
+        }
+        // Pendant la lecture, on redessine en continu, que la souris soit sur Ondine ou non.
+        let reduite = ui.input(|i| i.viewport().minimized.unwrap_or(false));
+        if etat.en_lecture && !reduite {
+            // En version légère, juste de quoi faire avancer le temps.
+            let rythme = if reglages::leger() {
+                Duration::from_millis(500)
+            } else {
+                IMAGE
+            };
+            ui.ctx().request_repaint_after(rythme);
+        }
+        // Boutons « page précédente » et « page suivante » de la souris.
+        let [retour, suite] = ui.input(|i| {
+            [egui::PointerButton::Extra1, egui::PointerButton::Extra2]
+                .map(|bouton| i.pointer.button_pressed(bouton))
+        });
+        let echap = |ui: &mut egui::Ui| {
+            ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        };
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F11))
+            || (self.plein_ecran && (retour || echap(ui)))
+        {
+            self.basculer_plein_ecran(ui.ctx());
+        } else if retour {
+            actions.push(Action::Retour);
+        } else if suite && !self.plein_ecran {
+            actions.push(Action::Avancer);
+        }
+
+        let pochette = etat.morceau.as_ref().and_then(|m| m.vignette.as_deref());
+        if self.plein_ecran {
+            self.fond.dessiner(ui, pochette, 0.0);
+            self.vue_plein_ecran(ui, &etat, &donnees, &mut actions);
+            drop(donnees);
+            // Ouvrir une page, un artiste par exemple, ramène à la fenêtre normale.
+            if actions.iter().any(|a| matches!(a, Action::Ouvrir(_))) {
+                self.basculer_plein_ecran(ui.ctx());
+            }
+            for action in actions {
+                self.executer(ui.ctx(), action, &etat.nom_appareil);
+            }
+            return;
+        }
+        self.fond.dessiner(ui, pochette, HAUTEUR_BARRE);
+
+        // Aucun cadre : tout est posé directement sur le verre.
+        let marges = |gauche: i8, droite: i8, haut: i8, bas: i8| {
+            Frame::NONE.inner_margin(Margin {
+                left: gauche,
+                right: droite,
+                top: haut,
+                bottom: bas,
+            })
+        };
+
+        let barre = egui::Panel::bottom("lecture")
+            .resizable(false)
+            .show_separator_line(false)
+            .exact_size(HAUTEUR_BARRE)
+            .frame(Frame::NONE)
+            .show(ui, |ui| {
+                self.barre_lecture(ui, &etat, &donnees, &mut actions)
+            })
+            .response
+            .rect;
+        let ecran = ui.max_rect();
+        let reglages = reglages::actuels();
+        let [largeur_gauche, largeur_droite] = reglages::colonnes(ecran.width());
+        let menu = egui::Panel::left("bibliotheque")
+            .resizable(false)
+            .show_separator_line(false)
+            .exact_size(largeur_gauche)
+            .frame(marges(22, 4, 0, 0))
+            .show(ui, |ui| {
+                if pages::bibliotheque(
+                    ui,
+                    &self.page,
+                    &mut self.recherche,
+                    &etat,
+                    &self.niveaux,
+                    &donnees,
+                    &mut actions,
+                ) {
+                    self.aller_vers(Page::Recherche);
+                    self.frappe = Some(Instant::now());
+                }
+            })
+            .response
+            .rect;
+        ui.painter().vline(
+            menu.right(),
+            menu.top()..=barre.top(),
+            Stroke::new(1.0, filet()),
+        );
+        egui::Panel::top("titre")
+            .resizable(false)
+            .show_separator_line(false)
+            .exact_size(64.0)
+            .frame(marges(28, 16, 0, 0))
+            .show(ui, |ui| {
+                let memoire = if reglages.ram {
+                    self.memoire.load(Ordering::Relaxed)
+                } else {
+                    0
+                };
+                // En pause, Ondine ne se redessine presque pas : le compteur n'aurait pas de sens.
+                let images = (etat.en_lecture && !reglages.leger && reglages.images)
+                    .then_some(self.mesures.par_seconde);
+                fenetre::barre_titre(
+                    ui,
+                    &self.page,
+                    [!self.chemin.is_empty(), !self.avenir.is_empty()],
+                    &donnees,
+                    memoire,
+                    images,
+                    &mut actions,
+                );
+            });
+        let cote = egui::Panel::right("cote")
+            .resizable(false)
+            .show_separator_line(false)
+            .exact_size(largeur_droite)
+            .frame(marges(24, 6, 6, 0))
+            .show(ui, |ui| match &self.page {
+                Page::Artiste(a) => pages::discographie(ui, a, &donnees, &mut actions),
+                _ => en_cours(ui, &etat, &donnees, &mut actions),
+            })
+            .response
+            .rect;
+        ui.painter().vline(
+            cote.left(),
+            cote.top()..=barre.top(),
+            Stroke::new(1.0, filet()),
+        );
+        egui::CentralPanel::default()
+            .frame(marges(28, 14, 6, 0))
+            .show(ui, |ui| {
+                self.page_centrale(ui, &etat, &donnees, &mut actions)
+            });
+
+        poignees_colonnes(ui, ecran.with_max_y(barre.top()), menu.right(), cote.left());
+        self.confirmer_suppression(ui, &donnees, &mut actions);
+
+        // Posée en dernier : elle passe devant les listes, même un peu au-dessus de la ligne.
+        self.progression(ui, &etat, barre.with_max_y(barre.top() + 14.0));
+
+        // On libère les données avant d'agir : les actions en ont besoin aussi.
+        drop(donnees);
+        fenetre::redimensionner(ui.ctx());
+        for action in actions {
+            self.executer(ui.ctx(), action, &etat.nom_appareil);
+        }
+    }
+}
+
+/// Les traits entre les colonnes : on les tire pour changer la largeur, un double-clic la remet.
+fn poignees_colonnes(ui: &egui::Ui, ecran: Rect, gauche: f32, droite: f32) {
+    for (nom, x) in [("gauche", gauche), ("droite", droite)] {
+        let zone = Rect::from_x_y_ranges(x - 4.0..=x + 4.0, ecran.y_range());
+        let id = egui::Id::unique("trait des colonnes").with(nom);
+        let reponse = ui
+            .interact(zone, id, Sense::click_and_drag())
+            .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+        let actuelles = [gauche - ecran.left(), ecran.right() - droite];
+        if reponse.double_clicked() {
+            reglages::elargir(nom == "gauche", None, actuelles, ecran.width());
+        } else if reponse.dragged()
+            && let Some(souris) = reponse.interact_pointer_pos()
+        {
+            let voulue = if nom == "gauche" {
+                souris.x - ecran.left()
+            } else {
+                ecran.right() - souris.x
+            };
+            reglages::elargir(nom == "gauche", Some(voulue), actuelles, ecran.width());
+            ui.ctx().request_repaint();
+        }
+        if reponse.hovered() || reponse.dragged() {
+            ui.painter()
+                .vline(x, ecran.y_range(), Stroke::new(2.0, accent()));
+        }
+    }
+}
+
+/// Retient une recherche. `suite` : c'est la précédente qu'on finit de taper, on la remplace.
+fn noter_recherche(liste: &mut Vec<String>, texte: &str, suite: bool) {
+    let nouvelle = texte.to_lowercase();
+    if suite
+        && liste.first().is_some_and(|ancienne| {
+            let ancienne = ancienne.to_lowercase();
+            nouvelle.starts_with(&ancienne) || ancienne.starts_with(&nouvelle)
+        })
+    {
+        liste.remove(0);
+    }
+    liste.retain(|r| r.to_lowercase() != nouvelle);
+    liste.insert(0, texte.to_string());
+    liste.truncate(20);
+}
+
+/// Un curseur avec une boule pleine : celle d'egui n'est qu'un anneau.
+fn curseur(
+    ui: &mut egui::Ui,
+    valeur: &mut f32,
+    plage: std::ops::RangeInclusive<f32>,
+    actif: bool,
+    couleur: Color32,
+) -> egui::Response {
+    let (debut, fin) = (*plage.start(), *plage.end());
+    let reponse = ui
+        .scope(|ui| {
+            ui.visuals_mut().selection.bg_fill = couleur;
+            ui.add_enabled(actif, Slider::new(valeur, plage).show_value(false))
+        })
+        .inner;
+    let zone = reponse.rect;
+    let rayon = zone.height() / 2.5;
+    let course = zone.width() - 2.0 * rayon;
+    let x = zone.left() + rayon + (*valeur - debut) / (fin - debut) * course;
+    let gonfle = if reponse.hovered() || reponse.dragged() {
+        1.5
+    } else {
+        0.5
+    };
+    ui.painter()
+        .circle_filled(pos2(x, zone.center().y), rayon + gonfle, TEXTE);
+    reponse
+}
+
+/// Panneau de droite : le morceau en cours, en grand.
+fn en_cours(ui: &mut egui::Ui, etat: &Etat, donnees: &Donnees, actions: &mut Actions) {
+    let entete = if etat.en_lecture {
+        "En lecture"
+    } else {
+        "En pause"
+    };
+    let Some(morceau) = &etat.morceau else {
+        ui.label(RichText::new("Rien en lecture").font(titre(15.0)));
+        return;
+    };
+    ui.label(RichText::new(entete).font(titre(20.0)));
+    ui.add_space(8.0);
+    let largeur = ui.available_width() - 10.0;
+    if ui.available_height() < largeur + 290.0 {
+        // Petite fenêtre : tout sur une ligne, et la place restante à la file d'attente.
+        const COTE: f32 = 72.0;
+        let (zone, reponse) = ui.allocate_exact_size(vec2(largeur, COTE), Sense::click());
+        menus::morceau(&reponse, morceau, None, donnees, actions);
+        let image = Rect::from_min_size(zone.min, Vec2::splat(COTE));
+        peindre_pochette(ui, morceau.pochette.as_deref(), image, 10);
+        let texte = Rect::from_min_max(image.right_top() + vec2(12.0, 12.0), zone.max);
+        let mut texte = ui.new_child(UiBuilder::new().max_rect(texte));
+        texte.add(Label::new(RichText::new(&morceau.titre).font(titre(17.0))).truncate());
+        artistes_cliquables(
+            &mut texte,
+            &morceau.liens_artistes,
+            &morceau.artistes,
+            1,
+            actions,
+        );
+        ui.add_space(8.0);
+    } else {
+        let (zone, reponse) = ui.allocate_exact_size(Vec2::splat(largeur), Sense::click());
+        menus::morceau(&reponse, morceau, None, donnees, actions);
+        peindre_pochette(ui, morceau.pochette.as_deref(), zone, 14);
+        ui.add_space(8.0);
+        ui.add(Label::new(RichText::new(&morceau.titre).font(titre(21.0))).truncate());
+        artistes_cliquables(ui, &morceau.liens_artistes, &morceau.artistes, 2, actions);
+        ui.add_space(8.0);
+    }
+    ui.label(RichText::new("À suivre").font(titre(15.0)));
+    ui.add_space(2.0);
+    if etat.file.is_empty() {
+        ui.label(RichText::new("La file d'attente est vide.").color(DISCRET));
+        return;
+    }
+    ui.spacing_mut().item_spacing.y = 2.0;
+    defilement::vertical(ui, "file", |ui, zone| {
+        defilement::rangees(ui, zone, 52.0, etat.file.len(), |ui, visibles| {
+            for morceau in &etat.file[visibles] {
+                let image = morceau.vignette.as_deref();
+                let reponse = ligne(ui, image, &morceau.titre, &morceau.artistes, false);
+                if reponse.clicked() && !morceau.uri.is_empty() {
+                    actions.push(Action::Jouer(morceau.uri.clone()));
+                }
+                menus::morceau(&reponse, morceau, None, donnees, actions);
+            }
+        })
+    });
+}
+
+/// Les noms des artistes, chacun menant à sa page, sur `lignes` lignes au plus.
+fn artistes_cliquables(
+    ui: &mut egui::Ui,
+    artistes: &[Artiste],
+    secours: &str,
+    lignes: usize,
+    actions: &mut Actions,
+) {
+    let police = FontId::proportional(15.0);
+    if artistes.is_empty() {
+        ui.add(Label::new(RichText::new(secours).font(police).color(DISCRET)).truncate());
+        return;
+    }
+    let largeur = |ui: &egui::Ui, texte: &str| {
+        let dessin = ui.painter();
+        let galerie = dessin.layout_no_wrap(texte.to_string(), police.clone(), DISCRET);
+        galerie.size().x
+    };
+    let place = ui.available_width();
+    let suite = largeur(ui, "…");
+    // On range les noms ligne par ligne ; ceux qui ne tiennent pas deviennent « … ».
+    let mut rangees: Vec<Vec<(String, usize)>> = vec![Vec::new()];
+    let mut occupe = 0.0;
+    for (i, artiste) in artistes.iter().enumerate() {
+        let dernier = i + 1 == artistes.len();
+        let nom = format!("{}{}", artiste.nom, if dernier { "" } else { ", " });
+        let taille = largeur(ui, &nom);
+        let derniere_ligne = rangees.len() == lignes;
+        let reserve = if derniere_ligne && !dernier {
+            suite
+        } else {
+            0.0
+        };
+        if occupe > 0.0 && occupe + taille + reserve > place {
+            if derniere_ligne {
+                rangees[lignes - 1].push(("…".into(), i));
+                break;
+            }
+            rangees.push(Vec::new());
+            occupe = 0.0;
+        }
+        occupe += taille;
+        if let Some(rangee) = rangees.last_mut() {
+            rangee.push((nom, i));
+        }
+    }
+    for rangee in rangees {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            for (nom, i) in rangee {
+                let nom = RichText::new(nom).font(police.clone()).color(DISCRET);
+                let nom = Label::new(nom).truncate();
+                let Some(cible) = Collection::artiste(&artistes[i]) else {
+                    ui.add(nom);
+                    continue;
+                };
+                let reponse = ui
+                    .add(nom.sense(Sense::click()))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if reponse.clicked() {
+                    actions.push(Action::Ouvrir(Page::Artiste(cible)));
+                }
+            }
+        });
+    }
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Choix {
+    Rien,
+    Ouvrir,
+    Lire,
+}
+/// Carte cliquable ; le bouton rond qui apparaît au survol renvoie `Choix::Lire`.
+fn carte(
+    ui: &mut egui::Ui,
+    cote: f32,
+    url: Option<&str>,
+    haut: &str,
+    bas: &str,
+) -> (Choix, egui::Response) {
+    let (zone, reponse) = ui.allocate_exact_size(vec2(cote, cote + 64.0), Sense::click());
+    let reponse = reponse.on_hover_cursor(egui::CursorIcon::PointingHand);
+    reponse.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, haut));
+    let actif = reponse.hovered() || reponse.has_focus() || reponse.context_menu_opened();
+    if actif {
+        survol(ui, zone, RETRAIT, RETRAIT);
+    }
+    let image = Rect::from_min_size(zone.min + vec2(0.0, 8.0), Vec2::splat(cote));
+    peindre_pochette(ui, url, image, 10);
+    let centre = image.right_bottom() - Vec2::splat(24.0);
+    if actif {
+        ui.painter().circle_filled(centre, 17.0, accent());
+        dessiner_icone(ui, Icone::Lecture, centre, 6.5, sur_accent());
+    }
+    let texte = Rect::from_min_max(
+        pos2(image.left(), image.bottom() + 4.0),
+        zone.max - Vec2::splat(6.0),
+    );
+    deux_lignes(ui, texte, haut, bas, TEXTE);
+    let sur_bouton = reponse
+        .interact_pointer_pos()
+        .is_some_and(|p| p.distance(centre) <= 18.0);
+    let choix = match (reponse.clicked(), sur_bouton) {
+        (false, _) => Choix::Rien,
+        (true, true) => Choix::Lire,
+        (true, false) => Choix::Ouvrir,
+    };
+    (choix, reponse)
+}
+
+/// Débord du fond de survol : le contenu, lui, reste aligné sur les titres.
+const RETRAIT: f32 = 8.0;
+/// Le même, pour les lignes des colonnes de gauche et de droite.
+const RETRAIT_COLONNE: f32 = 12.0;
+
+/// Fond d'un élément survolé, plus large que lui à gauche et à droite.
+fn survol(ui: &egui::Ui, zone: Rect, gauche: f32, droite: f32) {
+    let fond = Rect::from_min_max(zone.min - vec2(gauche, 0.0), zone.max + vec2(droite, 0.0));
+    // Les zones qui défilent couperaient ce débord : on l'autorise, sur les côtés seulement.
+    let limite = ui.clip_rect().expand2(vec2(gauche.max(droite), 0.0));
+    let mut dessin = ui.painter().clone();
+    dessin.set_clip_rect(limite);
+    dessin.rect_filled(fond, CornerRadius::same(ARRONDI), SURVOL);
+}
+
+fn ligne(
+    ui: &mut egui::Ui,
+    url: Option<&str>,
+    haut: &str,
+    bas: &str,
+    choisie: bool,
+) -> egui::Response {
+    ligne_libre(
+        ui,
+        52.0,
+        url,
+        haut,
+        bas,
+        if choisie { accent() } else { TEXTE },
+        0.0,
+    )
+}
+
+fn ligne_haute(
+    ui: &mut egui::Ui,
+    hauteur: f32,
+    url: Option<&str>,
+    haut: &str,
+    bas: &str,
+) -> egui::Response {
+    ligne_libre(ui, hauteur, url, haut, bas, TEXTE, 0.0)
+}
+
+/// Une ligne avec image et deux textes. `reserve` : place gardée libre à droite.
+fn ligne_libre(
+    ui: &mut egui::Ui,
+    hauteur: f32,
+    url: Option<&str>,
+    haut: &str,
+    bas: &str,
+    couleur: Color32,
+    reserve: f32,
+) -> egui::Response {
+    let taille = vec2(ui.available_width(), hauteur);
+    let (zone, reponse) = ui.allocate_exact_size(taille, Sense::click());
+    let reponse = reponse.on_hover_cursor(egui::CursorIcon::PointingHand);
+    reponse.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, haut));
+    // `contains_pointer` reste vrai quand la souris est sur le cœur de la ligne.
+    // Et la ligne reste allumée tant que son menu est ouvert.
+    if reponse.contains_pointer() || reponse.has_focus() || reponse.context_menu_opened() {
+        survol(ui, zone, RETRAIT_COLONNE, 0.0);
+    }
+    let image = Rect::from_min_size(zone.min + vec2(0.0, 6.0), Vec2::splat(hauteur - 12.0));
+    peindre_pochette(ui, url, image, 6);
+    let texte = Rect::from_min_max(
+        pos2(image.right() + 10.0, zone.top()),
+        zone.max - vec2(6.0 + reserve, 0.0),
+    );
+    deux_lignes(ui, texte, haut, bas, couleur);
+    reponse
+}
+
+/// Bouton « j'aime ».
+fn coeur(ui: &mut egui::Ui, aime: bool) -> bool {
+    let (couleur, aide) = if aime {
+        (accent(), "Retirer de la bibliothèque")
+    } else {
+        (DISCRET, "Ajouter à la bibliothèque")
+    };
+    bouton(ui, Icone::Coeur(aime), 34.0, None, couleur, aide)
+}
+/// Distance entre le haut d'un texte et le milieu de ses majuscules. Chaque police a la sienne :
+/// sans en tenir compte, les textes paraissent trop bas à côté des icônes.
+fn milieu_majuscules(ui: &egui::Ui, police: &FontId) -> f32 {
+    let lettre = ui
+        .painter()
+        .layout_no_wrap("H".into(), police.clone(), TEXTE);
+    lettre.mesh_bounds.center().y
+}
+
+/// Écrit une ligne exactement centrée en hauteur sur `ou`.
+fn ecrire(ui: &egui::Ui, ou: Pos2, cote: Align, texte: &str, police: FontId, couleur: Color32) {
+    let haut = ou.y - milieu_majuscules(ui, &police);
+    let galerie = ui
+        .painter()
+        .layout_no_wrap(texte.to_string(), police, couleur);
+    let x = match cote {
+        Align::Min => ou.x,
+        Align::Center => ou.x - galerie.size().x / 2.0,
+        Align::Max => ou.x - galerie.size().x,
+    };
+    ui.painter().galley(pos2(x, haut), galerie, couleur);
+}
+
+/// Titre et sous-titre, centrés en hauteur dans `zone` et coupés s'ils sont trop longs.
+fn deux_lignes(ui: &mut egui::Ui, zone: Rect, haut: &str, bas: &str, couleur: Color32) {
+    let milieu = zone.center().y;
+    let rangees = [
+        (haut, titre(14.0), couleur, milieu - 9.0),
+        (bas, FontId::proportional(12.0), DISCRET, milieu + 10.0),
+    ];
+    for (texte, police, couleur, y) in rangees {
+        let haut = y - milieu_majuscules(ui, &police);
+        let mut mise_en_page =
+            egui::text::LayoutJob::simple_singleline(texte.to_string(), police, couleur);
+        mise_en_page.wrap = egui::text::TextWrapping::truncate_at_width(zone.width());
+        let galerie = ui.painter().layout_job(mise_en_page);
+        ui.painter()
+            .galley_with_override_text_color(pos2(zone.left(), haut), galerie, couleur);
+    }
+}
+
+fn peindre_pochette(ui: &egui::Ui, url: Option<&str>, zone: Rect, arrondi: u8) {
+    // Disque dessiné, visible sans pochette ou pendant son chargement.
+    let dessin = ui.painter();
+    let (centre, cote) = (zone.center(), zone.width());
+    dessin.rect_filled(zone, CornerRadius::same(arrondi), SURVOL);
+    dessin.circle_filled(centre, cote * 0.34, RAIL);
+    dessin.circle_filled(centre, cote * 0.12, accent());
+    dessin.circle_filled(centre, cote * 0.03, NOIR);
+    let Some(url) = url else { return };
+    match images::obtenir(ui.ctx(), url, zone.width()) {
+        images::Etat::Attente => squelette(ui, zone, arrondi),
+        images::Etat::Prete(texture) => Image::from_texture((texture, zone.size()))
+            .corner_radius(CornerRadius::same(arrondi))
+            .paint_at(ui, zone),
+        images::Etat::Floue(..) | images::Etat::Erreur => {}
+    }
+}
+/// Garde la première apparition de chaque clé. Les clés vides sont ignorées
+/// (en mode démo, les morceaux n'ont pas d'URI : on les garde tous).
+fn sans_doublon<'a>(liste: &'a [Morceau], cle: impl Fn(&Morceau) -> &String) -> Vec<&'a Morceau> {
+    let mut vus = std::collections::HashSet::new();
+    liste
+        .iter()
+        .filter(|m| cle(m).is_empty() || vus.insert(cle(m).clone()))
+        .collect()
+}
+
+#[derive(Clone, Copy)]
+enum Icone {
+    Lecture,
+    Pause,
+    Precedent,
+    Suivant,
+    Aleatoire,
+    Repeter,
+    RepeterUn,
+    /// 0 : muet, 1 : faible, 2 : fort.
+    Volume(u8),
+    Reglages,
+    Corbeille,
+    /// Choix en cours dans un menu, ou rien du tout.
+    Coche(bool),
+    /// Ouvert (vrai) ou barré (faux).
+    Oeil(bool),
+    /// Une barrette de mémoire.
+    Memoire,
+    /// Plein (vrai) ou vide (faux).
+    Coeur(bool),
+    Accueil,
+    Disque,
+    Compte,
+    Fermer,
+    Agrandir,
+    Reduire,
+    Haut,
+    Bas,
+    Gauche,
+    Droite,
+    /// Trois points.
+    Points,
+    Loupe,
+    PleinEcran,
+    QuitterEcran,
+    Plus,
+    /// Lignes et un plus : la file d'attente.
+    File,
+    Lien,
+}
+
+fn bouton(
+    ui: &mut egui::Ui,
+    icone: Icone,
+    taille: f32,
+    fond: Option<Color32>,
+    couleur: Color32,
+    aide: &str,
+) -> bool {
+    bouton_reponse(ui, icone, taille, fond, couleur, aide).clicked()
+}
+
+fn bouton_reponse(
+    ui: &mut egui::Ui,
+    icone: Icone,
+    taille: f32,
+    fond: Option<Color32>,
+    couleur: Color32,
+    aide: &str,
+) -> egui::Response {
+    let (zone, reponse) = ui.allocate_exact_size(Vec2::splat(taille), Sense::click());
+    // Nom lu par les lecteurs d'écran, puisque le bouton n'a pas de texte.
+    reponse.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, aide));
+    let actif = reponse.hovered() || reponse.has_focus();
+    let (fond, couleur) = if ui.is_enabled() {
+        (fond.or(actif.then_some(SURVOL)), couleur)
+    } else {
+        (fond.map(|_| SURVOL), RAIL)
+    };
+    if let Some(fond) = fond {
+        let rayon = taille / 2.0 + if actif { 1.0 } else { 0.0 };
+        ui.painter().circle_filled(zone.center(), rayon, fond);
+    }
+    dessiner_icone(ui, icone, zone.center(), 7.5, couleur);
+    reponse
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(aide)
+}
+
+/// Dessine une icône centrée sur `c` ; `r` est sa demi-hauteur.
+fn dessiner_icone(ui: &egui::Ui, icone: Icone, c: Pos2, r: f32, couleur: Color32) {
+    let dessin = ui.painter();
+    let trait_ = Stroke::new(1.7, couleur);
+    let point = |x: f32, y: f32| c + vec2(x * r, y * r);
+    // Triangle pointant vers la droite (sens = 1) ou la gauche (sens = -1).
+    let triangle = |x: f32, y: f32, sens: f32, t: f32| {
+        dessin.add(Shape::convex_polygon(
+            vec![
+                point(x - sens * t * 0.8, y - t),
+                point(x + sens * t, y),
+                point(x - sens * t * 0.8, y + t),
+            ],
+            couleur,
+            Stroke::NONE,
+        ));
+    };
+    let barre = |x: f32, largeur: f32| {
+        let zone = Rect::from_center_size(point(x, 0.0), vec2(largeur * r, r * 2.0));
+        dessin.rect_filled(zone, CornerRadius::same(1), couleur);
+    };
+    match icone {
+        Icone::Lecture => triangle(0.1, 0.0, 1.0, 1.0),
+        Icone::Pause => {
+            barre(-0.5, 0.55);
+            barre(0.5, 0.55);
+        }
+        Icone::Precedent => {
+            triangle(0.2, 0.0, -1.0, 0.9);
+            barre(-0.95, 0.3);
+        }
+        Icone::Suivant => {
+            triangle(-0.2, 0.0, 1.0, 0.9);
+            barre(0.95, 0.3);
+        }
+        Icone::Aleatoire => {
+            for sens in [-1.0, 1.0] {
+                dessin.line(
+                    vec![
+                        point(-1.1, 0.65 * sens),
+                        point(-0.5, 0.65 * sens),
+                        point(0.3, -0.65 * sens),
+                        point(0.8, -0.65 * sens),
+                    ],
+                    trait_,
+                );
+                triangle(0.9, -0.65 * sens, 1.0, 0.38);
+            }
+        }
+        Icone::Repeter | Icone::RepeterUn => {
+            let zone = Rect::from_center_size(c, vec2(r * 2.2, r * 1.5));
+            dessin.rect_stroke(
+                zone,
+                CornerRadius::same(4),
+                trait_,
+                egui::StrokeKind::Middle,
+            );
+            triangle(0.1, -0.75, 1.0, 0.45);
+            if matches!(icone, Icone::RepeterUn) {
+                dessin.circle_filled(point(1.0, 0.75), 5.5, couleur);
+                dessin.text(
+                    point(1.0, 0.75),
+                    Align2::CENTER_CENTER,
+                    "1",
+                    titre(9.0),
+                    NOIR,
+                );
+            }
+        }
+        Icone::Coeur(plein) => {
+            // Courbe en cœur, dessinée en partant du creux du haut.
+            let contour: Vec<Pos2> = (0..40)
+                .map(|i| {
+                    let t = i as f32 / 40.0 * std::f32::consts::TAU;
+                    let y = 13.0 * t.cos()
+                        - 5.0 * (2.0 * t).cos()
+                        - 2.0 * (3.0 * t).cos()
+                        - (4.0 * t).cos();
+                    point(16.0 * t.sin().powi(3) / 15.0, -(y + 2.0) / 15.0)
+                })
+                .collect();
+            if plein {
+                dessin.add(Shape::convex_polygon(contour, couleur, Stroke::NONE));
+            } else {
+                // Sans les points du creux et de la pointe : trop aigus, ils feraient des pics.
+                let doux = contour
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(i, _)| !matches!(i, 0 | 1 | 20 | 39))
+                    .map(|(_, p)| p)
+                    .collect();
+                dessin.add(Shape::closed_line(doux, trait_));
+            }
+        }
+        Icone::Accueil => {
+            dessin.add(Shape::closed_line(
+                vec![
+                    point(0.0, -1.0),
+                    point(1.0, -0.1),
+                    point(1.0, 1.0),
+                    point(-1.0, 1.0),
+                    point(-1.0, -0.1),
+                ],
+                trait_,
+            ));
+        }
+        Icone::Fermer => {
+            dessin.line_segment([point(-0.65, -0.65), point(0.65, 0.65)], trait_);
+            dessin.line_segment([point(-0.65, 0.65), point(0.65, -0.65)], trait_);
+        }
+        Icone::Agrandir => {
+            let zone = Rect::from_center_size(c, Vec2::splat(r * 1.25));
+            dessin.rect_stroke(
+                zone,
+                CornerRadius::same(2),
+                trait_,
+                egui::StrokeKind::Middle,
+            );
+        }
+        Icone::Reduire => {
+            dessin.line_segment([point(-0.65, 0.0), point(0.65, 0.0)], trait_);
+        }
+        Icone::Haut | Icone::Bas | Icone::Gauche | Icone::Droite => {
+            // Un chevron, tourné selon le sens.
+            let pointe = |x: f32, y: f32| match icone {
+                Icone::Haut => point(x, y),
+                Icone::Bas => point(x, -y),
+                Icone::Gauche => point(y, x),
+                _ => point(-y, x),
+            };
+            dessin.line(
+                vec![pointe(-0.75, 0.35), pointe(0.0, -0.4), pointe(0.75, 0.35)],
+                Stroke::new(2.0, couleur),
+            );
+        }
+        Icone::Points => {
+            for x in [-0.8, 0.0, 0.8] {
+                dessin.circle_filled(point(x, 0.0), r * 0.24, couleur);
+            }
+        }
+        Icone::Loupe => {
+            dessin.circle_stroke(point(-0.2, -0.2), r * 0.7, trait_);
+            dessin.line_segment([point(0.32, 0.32), point(0.95, 0.95)], trait_);
+        }
+        Icone::PleinEcran | Icone::QuitterEcran => {
+            // Quatre coins, tournés vers l'extérieur ou vers l'intérieur.
+            let (angle, bout) = match icone {
+                Icone::PleinEcran => (0.85, 0.3),
+                _ => (0.3, 0.9),
+            };
+            for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                dessin.line(
+                    vec![
+                        point(x * bout, y * angle),
+                        point(x * angle, y * angle),
+                        point(x * angle, y * bout),
+                    ],
+                    trait_,
+                );
+            }
+        }
+        Icone::Plus => {
+            dessin.line_segment([point(-0.8, 0.0), point(0.8, 0.0)], trait_);
+            dessin.line_segment([point(0.0, -0.8), point(0.0, 0.8)], trait_);
+        }
+        Icone::File => {
+            dessin.line_segment([point(-1.0, -0.75), point(1.0, -0.75)], trait_);
+            dessin.line_segment([point(-1.0, 0.0), point(1.0, 0.0)], trait_);
+            dessin.line_segment([point(-1.0, 0.75), point(0.1, 0.75)], trait_);
+        }
+        Icone::Lien => {
+            // Une flèche qui sort d'un carré.
+            dessin.line(
+                vec![
+                    point(-0.1, -0.8),
+                    point(-0.8, -0.8),
+                    point(-0.8, 0.8),
+                    point(0.8, 0.8),
+                    point(0.8, 0.1),
+                ],
+                trait_,
+            );
+            dessin.line_segment([point(-0.05, 0.05), point(0.95, -0.95)], trait_);
+            dessin.line(
+                vec![point(0.35, -0.95), point(0.95, -0.95), point(0.95, -0.35)],
+                trait_,
+            );
+        }
+        Icone::Disque => {
+            dessin.circle_stroke(c, r, trait_);
+            dessin.circle_filled(c, r * 0.3, couleur);
+        }
+        Icone::Compte => {
+            dessin.circle_stroke(point(0.0, -0.45), r * 0.5, trait_);
+            dessin.line(
+                (0..=12)
+                    .map(|i| {
+                        let t = std::f32::consts::PI * (1.0 + i as f32 / 12.0);
+                        point(t.cos(), 1.0 + 0.7 * t.sin())
+                    })
+                    .collect(),
+                trait_,
+            );
+        }
+        Icone::Volume(niveau) => {
+            // Le haut-parleur, d'un seul tenant.
+            let corps = Rect::from_min_max(point(-1.15, -0.38), point(-0.5, 0.38));
+            dessin.rect_filled(corps, CornerRadius::same(1), couleur);
+            dessin.add(Shape::convex_polygon(
+                vec![
+                    point(-0.72, -0.38),
+                    point(-0.05, -0.95),
+                    point(-0.05, 0.95),
+                    point(-0.72, 0.38),
+                ],
+                couleur,
+                Stroke::NONE,
+            ));
+            if niveau == 0 {
+                dessin.line_segment([point(0.42, -0.38), point(1.18, 0.38)], trait_);
+                dessin.line_segment([point(0.42, 0.38), point(1.18, -0.38)], trait_);
+            }
+            // Une ou deux ondes selon le volume.
+            for onde in 0..niveau {
+                let rayon = 0.55 + 0.5 * f32::from(onde);
+                let arc = (-8..=8)
+                    .map(|i| {
+                        let angle = i as f32 / 8.0 * 0.85;
+                        point(0.08 + rayon * angle.cos(), rayon * angle.sin())
+                    })
+                    .collect();
+                dessin.line(arc, trait_);
+            }
+        }
+        Icone::Corbeille => {
+            let fin = Stroke::new(1.5, couleur);
+            dessin.line_segment([point(-0.95, -0.6), point(0.95, -0.6)], fin);
+            dessin.line(
+                vec![
+                    point(-0.35, -0.6),
+                    point(-0.35, -1.0),
+                    point(0.35, -1.0),
+                    point(0.35, -0.6),
+                ],
+                fin,
+            );
+            dessin.line(
+                vec![
+                    point(-0.7, -0.6),
+                    point(-0.58, 1.0),
+                    point(0.58, 1.0),
+                    point(0.7, -0.6),
+                ],
+                fin,
+            );
+            for x in [-0.2, 0.2] {
+                dessin.line_segment([point(x, -0.2), point(x, 0.6)], Stroke::new(1.2, couleur));
+            }
+        }
+        Icone::Coche(false) => {}
+        Icone::Coche(true) => {
+            dessin.line(
+                vec![point(-0.85, 0.05), point(-0.25, 0.65), point(0.9, -0.6)],
+                Stroke::new(2.0, couleur),
+            );
+        }
+        Icone::Oeil(ouvert) => {
+            let paupiere = |sens: f32| {
+                (-8..=8)
+                    .map(|i| {
+                        let x = i as f32 / 8.0;
+                        point(x * 1.15, sens * 0.72 * (1.0 - x * x))
+                    })
+                    .collect::<Vec<Pos2>>()
+            };
+            dessin.line(paupiere(-1.0), Stroke::new(1.5, couleur));
+            dessin.line(paupiere(1.0), Stroke::new(1.5, couleur));
+            dessin.circle_filled(c, r * 0.3, couleur);
+            if !ouvert {
+                dessin.line_segment([point(-0.9, 0.9), point(0.9, -0.9)], trait_);
+            }
+        }
+        Icone::Memoire => {
+            let carte = Rect::from_min_max(point(-1.1, -0.65), point(1.1, 0.4));
+            let fin = Stroke::new(1.3, couleur);
+            dessin.rect_stroke(carte, CornerRadius::same(2), fin, egui::StrokeKind::Middle);
+            for x in [-0.6, 0.0, 0.6] {
+                let puce = Rect::from_center_size(point(x, -0.12), vec2(r * 0.34, r * 0.5));
+                dessin.rect_filled(puce, 0, couleur);
+            }
+            for x in [-0.8, -0.4, 0.0, 0.4, 0.8] {
+                dessin.line_segment([point(x, 0.4), point(x, 0.8)], fin);
+            }
+        }
+        Icone::Reglages => {
+            // Trois curseurs.
+            for (y, x) in [(-0.75, 0.4), (0.0, -0.4), (0.75, 0.2)] {
+                dessin.line_segment([point(-1.0, y), point(1.0, y)], Stroke::new(1.5, couleur));
+                dessin.circle_filled(point(x, y), r * 0.3, couleur);
+            }
+        }
+    }
+}
+fn minutes(ms: u64) -> String {
+    let secondes = ms / 1000;
+    format!("{}:{:02}", secondes / 60, secondes % 60)
+}
+
+/// Charge la police choisie, fournie avec Windows ; Segoe UI complète les signes manquants.
+fn charger_polices(ctx: &egui::Context) {
+    let choisie = reglages::actuels().police.clone();
+    let defaut = reglages::POLICES[0];
+    let police = reglages::POLICES
+        .into_iter()
+        .find(|p| p.0 == choisie)
+        .unwrap_or(defaut);
+    let mut polices = FontDefinitions::default();
+    let secours = polices.families[&FontFamily::Proportional].clone();
+    let famille_titre = FontFamily::Name("titre".into());
+    polices.families.insert(famille_titre.clone(), secours);
+    // Chaque police passe devant les précédentes : la choisie vient donc en dernier.
+    for (_, normal, gras) in [defaut, police] {
+        for (fichier, famille) in [
+            (normal, FontFamily::Proportional),
+            (gras, famille_titre.clone()),
+        ] {
+            if !polices.font_data.contains_key(fichier) {
+                let Ok(donnees) = std::fs::read(format!(r"C:\Windows\Fonts\{fichier}")) else {
+                    continue;
+                };
+                polices
+                    .font_data
+                    .insert(fichier.into(), Arc::new(FontData::from_owned(donnees)));
+            }
+            let famille = polices.families.entry(famille).or_default();
+            famille.retain(|nom| nom != fichier);
+            famille.insert(0, fichier.into());
+        }
+    }
+    ctx.set_fonts(polices);
+}
+
+fn appliquer_style(ctx: &egui::Context) {
+    ctx.set_theme(egui::Theme::Dark);
+    ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(egui::SystemTheme::Dark));
+    ctx.global_style_mut(|style| {
+        style.spacing.slider_rail_height = 4.0;
+        style.spacing.menu_margin = Margin::same(6);
+        style.interaction.selectable_labels = false;
+        let v = &mut style.visuals;
+        v.override_text_color = Some(TEXTE);
+        v.interact_cursor = Some(egui::CursorIcon::PointingHand);
+        v.panel_fill = Color32::TRANSPARENT;
+        // Les menus restent opaques, pour bien se lire.
+        v.window_fill = MENU;
+        v.window_stroke = Stroke::new(1.0, filet());
+        v.menu_corner_radius = CornerRadius::same(12);
+        v.slider_trailing_fill = true;
+        v.handle_shape = egui::style::HandleShape::Circle;
+        v.selection.bg_fill = accent();
+        v.widgets.inactive.bg_fill = RAIL;
+        for etat in [
+            &mut v.widgets.inactive,
+            &mut v.widgets.hovered,
+            &mut v.widgets.active,
+        ] {
+            etat.fg_stroke = Stroke::new(1.0, TEXTE);
+        }
+    });
+}
+
+fn main() -> eframe::Result {
+    let demo = std::env::args().any(|a| a == "--demo");
+    reglages::charger();
+    if !demo && installation::necessaire() {
+        return installation::ouvrir_assistant();
+    }
+    // Gardé jusqu'à la fin de `main` : sa disparition arrête Soloist.
+    let moteur = (!demo).then(Moteur::demarrer);
+    let soloist = moteur.as_ref().map(|m| m.chemin().unwrap_or_default());
+    let memoire = moteur::suivre_memoire(soloist.clone());
+    let icone = eframe::icon_data::from_png_bytes(include_bytes!("../assets/ondine.png"));
+
+    let mut fenetre = egui::ViewportBuilder::default()
+        .with_decorations(false)
+        .with_transparent(true)
+        // Pour mesurer la fluidité sans le focus, et sans déranger.
+        .with_active(std::env::var_os("ONDINE_MESURE").is_none())
+        .with_inner_size([1240.0, 760.0])
+        .with_min_inner_size([960.0, 600.0]);
+    if let Ok(icone) = icone {
+        fenetre = fenetre.with_icon(icone);
+    }
+    let options = eframe::NativeOptions {
+        viewport: fenetre,
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Ondine",
+        options,
+        Box::new(move |cc| Ok(Box::new(Ondine::new(cc, soloist, memoire)))),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn historique_de_recherche() {
+        let mut liste = Vec::new();
+        // Tapé d'un trait : une seule recherche reste.
+        noter_recherche(&mut liste, "boo", false);
+        noter_recherche(&mut liste, "Booba", true);
+        assert_eq!(liste, ["Booba"]);
+        noter_recherche(&mut liste, "a-ha", true);
+        // Plus tard, un mot plus court est une vraie recherche.
+        noter_recherche(&mut liste, "boo", false);
+        noter_recherche(&mut liste, "A-HA", false);
+        assert_eq!(liste, ["A-HA", "boo", "Booba"]);
+    }
+}

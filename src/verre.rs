@@ -1,0 +1,240 @@
+//! Le fond en verre : Windows floute ce qui est derrière la fenêtre,
+//! et la pochette du morceau en cours, très floue elle aussi, donne la teinte.
+
+use std::ffi::c_void;
+use std::sync::atomic::AtomicIsize;
+
+use eframe::egui::{Mesh, TextureId};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+use super::*;
+
+const FONDU: f32 = 0.8;
+
+/// La fenêtre d'Ondine, pour les réglages que seul Windows propose.
+static FENETRE: AtomicIsize = AtomicIsize::new(0);
+
+#[repr(C)]
+struct Accent {
+    etat: i32,
+    options: i32,
+    /// Teinte du verre : alpha, bleu, vert, rouge.
+    couleur: u32,
+    animation: i32,
+}
+
+#[repr(C)]
+struct Attribut {
+    attribut: i32,
+    donnees: *mut c_void,
+    taille: usize,
+}
+
+#[link(name = "user32", kind = "raw-dylib")]
+unsafe extern "system" {
+    // Sans documentation officielle, mais elle garde le flou quand la fenêtre n'a pas le focus.
+    fn SetWindowCompositionAttribute(fenetre: *mut c_void, attribut: *mut Attribut) -> i32;
+    fn SendMessageW(fenetre: *mut c_void, message: u32, w: usize, l: isize) -> isize;
+}
+
+#[link(name = "dwmapi", kind = "raw-dylib")]
+unsafe extern "system" {
+    fn DwmSetWindowAttribute(
+        fenetre: *mut c_void,
+        attribut: u32,
+        valeur: *const c_void,
+        taille: u32,
+    ) -> i32;
+}
+
+/// Coins ronds, ou carrés en plein écran.
+pub fn arrondir(rond: bool) {
+    const PREFERENCE_COINS: u32 = 33;
+    let fenetre = FENETRE.load(Ordering::Relaxed) as *mut c_void;
+    let preference: u32 = if rond { 2 } else { 1 };
+    if !fenetre.is_null() {
+        // SAFETY : la fenêtre vit aussi longtemps que le programme.
+        unsafe {
+            DwmSetWindowAttribute(fenetre, PREFERENCE_COINS, (&raw const preference).cast(), 4);
+        }
+    }
+}
+
+/// À appeler avant de déplacer ou redimensionner la fenêtre.
+///
+/// Si on lâche le bouton très vite, winit croit le déplacement précédent toujours en cours et
+/// refuse tous les suivants. Ce message, « déplacement fini », le remet d'aplomb.
+pub fn debloquer_deplacement() {
+    const WM_EXITSIZEMOVE: u32 = 0x0232;
+    let fenetre = FENETRE.load(Ordering::Relaxed) as *mut c_void;
+    if !fenetre.is_null() {
+        // SAFETY : message sans données, envoyé à notre propre fenêtre depuis son fil.
+        unsafe {
+            SendMessageW(fenetre, WM_EXITSIZEMOVE, 0, 0);
+        }
+    }
+}
+
+/// Demande à Windows le flou derrière la fenêtre et des coins ronds. Faux s'il refuse.
+fn activer(cc: &eframe::CreationContext<'_>) -> bool {
+    let Ok(poignee) = cc.window_handle() else {
+        return false;
+    };
+    let RawWindowHandle::Win32(poignee) = poignee.as_raw() else {
+        return false;
+    };
+    FENETRE.store(poignee.hwnd.get(), Ordering::Relaxed);
+    arrondir(true);
+    acrylique(!reglages::leger())
+}
+
+/// Allume ou éteint le flou de Windows. Faux s'il refuse.
+fn acrylique(allume: bool) -> bool {
+    const ACRYLIQUE: i32 = 4;
+    const ATTRIBUT_ACCENT: i32 = 19;
+    let fenetre = FENETRE.load(Ordering::Relaxed) as *mut c_void;
+    if fenetre.is_null() {
+        return false;
+    }
+    let mut accent = Accent {
+        etat: if allume { ACRYLIQUE } else { 0 },
+        options: 0,
+        couleur: 0x6612_1012,
+        animation: 0,
+    };
+    let mut attribut = Attribut {
+        attribut: ATTRIBUT_ACCENT,
+        donnees: (&raw mut accent).cast(),
+        taille: size_of::<Accent>(),
+    };
+    // SAFETY : la fenêtre existe, et les structures vivent jusqu'à la fin de l'appel.
+    unsafe { SetWindowCompositionAttribute(fenetre, &raw mut attribut) != 0 }
+}
+
+pub struct Fond {
+    verre: bool,
+    /// Image floue affichée, et celle qu'elle remplace en fondu.
+    actuelle: Option<TextureId>,
+    precedente: Option<TextureId>,
+    changement: Instant,
+    /// Couleur des barres : celle de la pochette, et la précédente pendant le fondu.
+    couleur: Color32,
+    ancienne_couleur: Color32,
+    teinte_menus: Color32,
+    /// Version légère affichée en ce moment ?
+    leger: bool,
+    /// Barres de la couleur principale, au lieu de celle de la pochette.
+    fixe: bool,
+}
+
+impl Fond {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        Self {
+            verre: activer(cc),
+            actuelle: None,
+            precedente: None,
+            changement: Instant::now(),
+            couleur: accent(),
+            ancienne_couleur: accent(),
+            teinte_menus: Color32::TRANSPARENT,
+            leger: reglages::leger(),
+            fixe: false,
+        }
+    }
+
+    /// Les menus prennent un peu de la couleur de la pochette, comme le reste.
+    fn teinter_menus(&mut self, ctx: &egui::Context) {
+        let couleur = MENU.lerp_to_gamma(self.couleur(), 0.09);
+        if self.teinte_menus != couleur {
+            self.teinte_menus = couleur;
+            ctx.global_style_mut(|style| style.visuals.window_fill = couleur);
+        }
+    }
+
+    fn avance(&self) -> f32 {
+        (self.changement.elapsed().as_secs_f32() / FONDU).min(1.0)
+    }
+
+    /// Couleur du spectre et des barres, accordée à la pochette.
+    pub fn couleur(&self) -> Color32 {
+        if self.fixe {
+            return accent();
+        }
+        self.ancienne_couleur
+            .lerp_to_gamma(self.couleur, self.avance())
+    }
+
+    pub fn dessiner(&mut self, ui: &egui::Ui, pochette: Option<&str>, hauteur_barre: f32) {
+        let zone = ui.ctx().content_rect();
+        let leger = reglages::leger();
+        if leger != self.leger {
+            self.leger = leger;
+            acrylique(!leger);
+        }
+        self.fixe = leger || !reglages::actuels().couleur_pochette;
+        // Pas d'image floue à préparer ni à garder en version légère.
+        let pochette = pochette.filter(|_| !leger);
+        if leger {
+            self.actuelle = None;
+            self.precedente = None;
+        }
+        self.teinter_menus(ui.ctx());
+        let dessin = ui.painter();
+        // Sans le flou de Windows, un fond opaque : sinon le texte serait illisible.
+        let base = if self.verre && !leger { 70 } else { 255 };
+        dessin.rect_filled(zone, 0, Color32::from_rgba_unmultiplied(12, 11, 13, base));
+
+        if let Some(url) = pochette
+            && let Some((texture, couleur)) = images::obtenir_floue(ui.ctx(), url)
+            && self.actuelle != Some(texture)
+        {
+            self.ancienne_couleur = self.couleur();
+            self.couleur = couleur;
+            self.precedente = self.actuelle.replace(texture);
+            self.changement = Instant::now();
+        }
+        let avance = self.avance();
+        if avance < 1.0 {
+            ui.ctx().request_repaint_after(IMAGE);
+        }
+        match self.actuelle {
+            Some(texture) => {
+                if let Some(ancienne) = self.precedente.filter(|_| avance < 1.0) {
+                    peindre(dessin, zone, ancienne, 1.0 - avance);
+                }
+                peindre(dessin, zone, texture, avance);
+            }
+            None if leger => {}
+            None => degrade(dessin, zone),
+        }
+        // La barre de lecture, un peu plus sombre que le reste.
+        let barre = zone.with_min_y(zone.bottom() - hauteur_barre);
+        dessin.rect_filled(barre, 0, Color32::from_black_alpha(70));
+    }
+}
+
+/// Étire l'image pour couvrir toute la fenêtre, sans la déformer.
+fn peindre(dessin: &egui::Painter, zone: Rect, texture: TextureId, opacite: f32) {
+    const OPACITE: f32 = 165.0;
+    let (l, h) = (zone.width(), zone.height());
+    let visible = vec2((l / h).min(1.0), (h / l).min(1.0));
+    let uv = Rect::from_center_size(pos2(0.5, 0.5), visible);
+    let teinte = Color32::from_white_alpha((OPACITE * opacite) as u8);
+    dessin.image(texture, zone, uv, teinte);
+}
+
+/// Fond de repli quand rien ne joue.
+fn degrade(dessin: &egui::Painter, zone: Rect) {
+    let mut forme = Mesh::default();
+    for (coin, (r, v, b)) in [
+        (zone.left_top(), (54, 46, 62)),
+        (zone.right_top(), (26, 58, 50)),
+        (zone.right_bottom(), (48, 38, 42)),
+        (zone.left_bottom(), (24, 26, 36)),
+    ] {
+        forme.colored_vertex(coin, Color32::from_rgba_unmultiplied(r, v, b, 150));
+    }
+    forme.add_triangle(0, 1, 2);
+    forme.add_triangle(0, 2, 3);
+    dessin.add(forme);
+}

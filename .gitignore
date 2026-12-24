@@ -1,0 +1,6 @@
+/target
+
+# Jamais dans le depot : programmes et Soloist (interdit de le redistribuer).
+*.exe
+*.zip
+soloist/

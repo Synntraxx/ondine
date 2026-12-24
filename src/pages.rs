@@ -1,0 +1,1390 @@
+//! Les pages du panneau central et la colonne « Bibliothèque ».
+//!
+//! Les fonctions lisent les données et notent les clics dans une liste d'`Action`,
+//! exécutées ensuite par `Ondine::executer`.
+
+use eframe::egui::epaint::RectShape;
+use eframe::egui::{Key, TextEdit};
+
+use super::*;
+use crate::compte::{Collection, Connexion, Donnees, FicheArtiste, Liste, Objet, RETOUR, Source};
+use crate::filtres::{self, Selection, TRIS, Tri};
+use crate::infos::{self, Infos};
+use crate::spectre::Niveaux;
+
+#[derive(Clone, PartialEq)]
+pub enum Page {
+    Accueil,
+    Compte,
+    Reglages,
+    Recherche,
+    Aimes,
+    Albums,
+    Playlist(Collection),
+    Album(Collection),
+    Artiste(Collection),
+}
+
+impl Page {
+    pub fn nom(&self) -> &str {
+        match self {
+            Page::Accueil => "Accueil",
+            Page::Compte => "Mon compte",
+            Page::Reglages => "Réglages",
+            Page::Recherche => "Recherche",
+            Page::Aimes => "Titres aimés",
+            Page::Albums => "Albums",
+            Page::Playlist(c) | Page::Album(c) | Page::Artiste(c) => &c.nom,
+        }
+    }
+}
+
+pub enum Action {
+    Ouvrir(Page),
+    Retour,
+    Avancer,
+    /// Lancer une playlist, un album ou un morceau par son URI.
+    Jouer(String),
+    /// Lancer une playlist ou un album dans le désordre.
+    JouerAleatoire(String),
+    JouerDans {
+        contexte: String,
+        depart: String,
+    },
+    JouerSuite(Vec<String>),
+    JouerTout(String),
+    /// Sans playlist : en crée une nouvelle.
+    AjouterA(Option<Collection>, Morceau),
+    RetirerDe(Collection, Morceau),
+    /// Ouvre la question « Supprimer cette playlist ? ».
+    DemanderSuppression(Collection),
+    Supprimer(Collection),
+    Rechercher(String),
+    OublierRecherche(String),
+    OublierRecherches,
+    MettreEnFile(String),
+    Aimer(Objet, bool),
+    Charger(Source),
+    Reessayer(Source),
+    Connecter,
+    /// Ouvre l'assistant : nouvelle clé, ou mise à jour de Soloist.
+    Reparer,
+    AnnulerConnexion,
+    Deconnecter,
+    Actualiser,
+}
+
+pub type Actions = Vec<Action>;
+
+/// Colonne de gauche. Renvoie vrai quand le texte de la recherche vient de changer.
+pub fn bibliotheque(
+    ui: &mut egui::Ui,
+    page: &Page,
+    recherche: &mut String,
+    etat: &Etat,
+    niveaux: &Niveaux,
+    donnees: &Donnees,
+    actions: &mut Actions,
+) -> bool {
+    let zone = ui.max_rect();
+    let reglages = reglages::actuels();
+    // Sans le logo, tout remonte.
+    let hauteur = if reglages.logo { 64.0 } else { 14.0 };
+    let haut = Rect::from_min_size(zone.min, vec2(zone.width(), hauteur));
+    fenetre::poignee(ui, haut, "logo");
+    if reglages.logo {
+        let place = haut.left_center();
+        ecrire(ui, place, Align::Min, "Ondine", titre(23.0), accent());
+    }
+    ui.add_space(hauteur);
+    let change = champ_recherche(ui, recherche);
+
+    let connecte = donnees.connexion == Connexion::Connecte;
+    // Tout le reste défile ensemble, et la molette marche dans toute la colonne.
+    let colonne = zone.expand2(vec2(22.0, 0.0));
+    defilement::vertical_avec(ui, "colonne", 0.0, Some(colonne), |ui, defilement| {
+        defilement.show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let rubrique = |ui: &mut egui::Ui, nom: &str| {
+                ui.add_space(10.0);
+                ui.label(RichText::new(nom).font(titre(15.0)));
+                ui.add_space(4.0);
+            };
+            // Dans l'ordre choisi dans les réglages, sans les boutons cachés.
+            let visibles = reglages
+                .menu
+                .iter()
+                .filter(|cle| !reglages.menu_cache.contains(cle));
+            rubrique(ui, "Menu");
+            for cle in visibles {
+                let (icone, cible) = match cle.as_str() {
+                    "accueil" => (Icone::Accueil, Page::Accueil),
+                    "aimes" if connecte => (Icone::Coeur(false), Page::Aimes),
+                    "albums" if connecte => (Icone::Disque, Page::Albums),
+                    "compte" => (Icone::Compte, Page::Compte),
+                    "reglages" => (Icone::Reglages, Page::Reglages),
+                    _ => continue,
+                };
+                if lien(ui, icone, cible.nom(), *page == cible) {
+                    actions.push(Action::Ouvrir(cible));
+                }
+            }
+            rubrique(ui, "Playlists");
+            playlists(ui, page, etat, niveaux, donnees, actions);
+            ui.add_space(defilement::MARGE_BASSE);
+        })
+    });
+    change
+}
+
+fn playlists(
+    ui: &mut egui::Ui,
+    page: &Page,
+    etat: &Etat,
+    niveaux: &Niveaux,
+    donnees: &Donnees,
+    actions: &mut Actions,
+) {
+    const HAUTEUR: f32 = 52.0;
+    if donnees.connexion != Connexion::Connecte {
+        ui.label(RichText::new("Connecte ton compte pour voir tes playlists.").color(DISCRET));
+        return;
+    }
+    if !donnees.bibliotheque_prete && donnees.playlists.is_empty() {
+        fenetre::lignes_squelettes(ui, 7);
+        return;
+    }
+    let avec_spectre = reglages::actuels().mini_spectre;
+    for playlist in &donnees.playlists {
+        let place = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), HAUTEUR));
+        if !ui.is_rect_visible(place) {
+            // Hors de l'écran : on garde sa place, sans la dessiner ni charger son image.
+            ui.allocate_space(place.size());
+            continue;
+        }
+        let choisie = matches!(page, Page::Playlist(p) if p.id == playlist.id);
+        let ecoutee = avec_spectre && etat.contexte == playlist.uri && etat.morceau.is_some();
+        let reponse = ligne_libre(
+            ui,
+            HAUTEUR,
+            playlist.image.as_deref(),
+            &playlist.nom,
+            &playlist.detail,
+            if choisie { accent() } else { TEXTE },
+            if ecoutee { 28.0 } else { 0.0 },
+        );
+        if ecoutee {
+            let centre = pos2(place.right() - 18.0, place.center().y);
+            let zone = Rect::from_center_size(centre, vec2(16.0, 16.0));
+            let niveaux = (!reglages::leger()).then_some(niveaux);
+            ondes::mini(ui, zone, niveaux, accent());
+        }
+        if reponse.clicked() {
+            actions.push(Action::Ouvrir(Page::Playlist(playlist.clone())));
+        }
+        menus::collection(&reponse, playlist, Page::Playlist, donnees, actions);
+    }
+}
+
+fn lien(ui: &mut egui::Ui, icone: Icone, nom: &str, choisi: bool) -> bool {
+    let (zone, reponse) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::click());
+    let reponse = reponse.on_hover_cursor(egui::CursorIcon::PointingHand);
+    reponse.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, nom));
+    if choisi || reponse.hovered() || reponse.has_focus() {
+        survol(ui, zone, RETRAIT_COLONNE, 0.0);
+    }
+    let couleur = if choisi { TEXTE } else { DISCRET };
+    let milieu = zone.center().y;
+    dessiner_icone(ui, icone, pos2(zone.left() + 8.0, milieu), 7.0, couleur);
+    let place = pos2(zone.left() + 30.0, milieu);
+    ecrire(ui, place, Align::Min, nom, titre(14.0), couleur);
+    reponse.clicked()
+}
+
+/// Recherche dans tout Spotify. Renvoie vrai quand le texte vient de changer.
+fn champ_recherche(ui: &mut egui::Ui, texte: &mut String) -> bool {
+    let (zone, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
+    // Aussi large que les boutons du menu.
+    let zone = Rect::from_min_max(
+        zone.min - vec2(RETRAIT_COLONNE, 0.0),
+        zone.max - vec2(defilement::gouttiere(ui, "colonne"), 0.0),
+    );
+    let reponse = champ(ui, zone, texte, "Rechercher…");
+    if ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, Key::F)) {
+        reponse.request_focus();
+    }
+    reponse.changed()
+}
+
+/// Un champ avec sa loupe, et une croix pour l'effacer. Arrondi comme les boutons du menu.
+fn champ(ui: &mut egui::Ui, zone: Rect, texte: &mut String, indication: &str) -> egui::Response {
+    let bord = if reglages::actuels().bordures {
+        RAIL
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter().rect(
+        zone,
+        CornerRadius::same(ARRONDI),
+        SURVOL,
+        Stroke::new(1.0, bord),
+        egui::StrokeKind::Inside,
+    );
+    let loupe = pos2(zone.left() + 20.0, zone.center().y);
+    dessiner_icone(ui, Icone::Loupe, loupe, 7.0, TEXTE);
+    let croix = if texte.is_empty() { 12.0 } else { 32.0 };
+    let interieur = Rect::from_min_max(
+        pos2(zone.left() + 36.0, zone.top()),
+        zone.max - vec2(croix, 0.0),
+    );
+    let mut enfant = ui.new_child(UiBuilder::new().max_rect(interieur));
+    let mut reponse = enfant.put(
+        interieur,
+        TextEdit::singleline(texte)
+            .id(egui::Id::unique("champ").with(indication))
+            .hint_text(indication)
+            .frame(Frame::NONE)
+            .align(Align2::LEFT_CENTER)
+            .desired_width(interieur.width()),
+    );
+    if !texte.is_empty() {
+        let place = Rect::from_center_size(
+            pos2(zone.right() - 18.0, zone.center().y),
+            Vec2::splat(24.0),
+        );
+        let mut enfant = ui.new_child(UiBuilder::new().max_rect(place));
+        if bouton(&mut enfant, Icone::Fermer, 24.0, None, DISCRET, "Effacer") {
+            texte.clear();
+            reponse.mark_changed();
+        }
+    }
+    reponse
+}
+
+pub fn accueil(ui: &mut egui::Ui, etat: &Etat, donnees: &Donnees, actions: &mut Actions) {
+    defilement::vertical(ui, "accueil", |ui, zone| {
+        zone.show(ui, |ui| {
+            if donnees.connexion == Connexion::Connecte
+                && !donnees.bibliotheque_prete
+                && donnees.playlists.is_empty()
+            {
+                rangee_de_cartes(ui, "Tes playlists", "", 6, |ui, _, cote| {
+                    fenetre::carte_squelette(ui, cote);
+                });
+            } else if donnees.connexion == Connexion::Connecte {
+                collections(
+                    ui,
+                    "Tes playlists",
+                    &donnees.playlists,
+                    Page::Playlist,
+                    donnees,
+                    actions,
+                );
+            } else {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        "Connecte ton compte pour retrouver tes playlists et tes titres aimés.",
+                    );
+                    if bouton_texte(ui, "Connecter", true) {
+                        actions.push(Action::Ouvrir(Page::Compte));
+                    }
+                });
+                ui.add_space(18.0);
+            }
+
+            let recents = sans_doublon(&etat.historique, |m| &m.uri);
+            morceaux_en_cartes(
+                ui,
+                "Écoutés récemment",
+                "Les morceaux passés s'afficheront ici.",
+                &recents,
+                |m| (&m.titre, &m.uri),
+                |reponse, m, actions| menus::morceau(reponse, m, None, donnees, actions),
+                actions,
+            );
+
+            if donnees.albums.is_empty() {
+                let tous: Vec<Morceau> = etat
+                    .morceau
+                    .iter()
+                    .chain(&etat.file)
+                    .chain(&etat.historique)
+                    .filter(|m| !m.album.is_empty())
+                    .cloned()
+                    .collect();
+                let albums = sans_doublon(&tous, |m| &m.album_uri);
+                morceaux_en_cartes(
+                    ui,
+                    "Albums du moment",
+                    "Aucun album pour l'instant.",
+                    &albums,
+                    |m| (&m.album, &m.album_uri),
+                    |reponse, m, actions| {
+                        if let Some(album) = menus::album_de(m) {
+                            menus::collection(reponse, &album, Page::Album, donnees, actions);
+                        }
+                    },
+                    actions,
+                );
+            } else {
+                collections(
+                    ui,
+                    "Tes albums",
+                    &donnees.albums,
+                    Page::Album,
+                    donnees,
+                    actions,
+                );
+            }
+        })
+    });
+}
+
+/// Rangée de cartes : un clic lance directement l'URI.
+fn morceaux_en_cartes<'a>(
+    ui: &mut egui::Ui,
+    nom: &str,
+    vide: &str,
+    morceaux: &[&'a Morceau],
+    textes: impl Fn(&'a Morceau) -> (&'a str, &'a str),
+    menu: impl Fn(&egui::Response, &Morceau, &mut Actions),
+    actions: &mut Actions,
+) {
+    rangee_de_cartes(ui, nom, vide, morceaux.len(), |ui, i, cote| {
+        let morceau = morceaux[i];
+        let (haut, uri) = textes(morceau);
+        let (choix, reponse) = carte(
+            ui,
+            cote,
+            morceau.vignette.as_deref(),
+            haut,
+            &morceau.artistes,
+        );
+        menu(&reponse, morceau, actions);
+        if choix != Choix::Rien && !uri.is_empty() {
+            actions.push(Action::Jouer(uri.to_string()));
+        }
+    });
+}
+
+/// Rangée de cartes : un clic ouvre la page, le bouton rond lance la lecture.
+fn collections(
+    ui: &mut egui::Ui,
+    nom: &str,
+    liste: &[Collection],
+    page: impl Fn(Collection) -> Page,
+    donnees: &Donnees,
+    actions: &mut Actions,
+) {
+    // Au-delà, la page dédiée ou la colonne de gauche sont plus pratiques.
+    let liste = &liste[..liste.len().min(20)];
+    rangee_de_cartes(
+        ui,
+        nom,
+        "Rien ici pour l'instant.",
+        liste.len(),
+        |ui, i, cote| {
+            carte_collection(ui, cote, &liste[i], &page, donnees, actions);
+        },
+    );
+}
+
+fn carte_collection(
+    ui: &mut egui::Ui,
+    cote: f32,
+    collection: &Collection,
+    page: impl Fn(Collection) -> Page,
+    donnees: &Donnees,
+    actions: &mut Actions,
+) {
+    let image = collection.image.as_deref();
+    let (choix, reponse) = carte(ui, cote, image, &collection.nom, &collection.detail);
+    match choix {
+        Choix::Ouvrir => actions.push(Action::Ouvrir(page(collection.clone()))),
+        Choix::Lire => actions.push(menus::lire(&page(collection.clone()), &collection.uri)),
+        Choix::Rien => {}
+    }
+    menus::collection(&reponse, collection, page, donnees, actions);
+}
+fn rangee_de_cartes(
+    ui: &mut egui::Ui,
+    nom: &str,
+    vide: &str,
+    nombre: usize,
+    mut dessiner: impl FnMut(&mut egui::Ui, usize, f32),
+) {
+    let ligne_titre = ui.label(RichText::new(nom).font(titre(20.0))).rect;
+    ui.add_space(8.0);
+    if nombre == 0 {
+        ui.label(RichText::new(vide).color(DISCRET));
+    } else {
+        let (_, cote) = grille(ui.available_width());
+        defilement::horizontal(ui, nom, ligne_titre, cote + ESPACE_CARTES, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = ESPACE_CARTES;
+                (0..nombre).for_each(|i| dessiner(ui, i, cote));
+            });
+        });
+    }
+    ui.add_space(20.0);
+}
+
+pub fn albums(ui: &mut egui::Ui, donnees: &Donnees, actions: &mut Actions) {
+    ui.label(RichText::new("Albums").font(titre(28.0)));
+    ui.label(RichText::new(format!("{} enregistrés", donnees.albums.len())).color(DISCRET));
+    ui.add_space(12.0);
+    defilement::vertical(ui, "albums", |ui, zone| {
+        let (par_ligne, cote) = grille(ui.available_width());
+        let lignes = donnees.albums.len().div_ceil(par_ligne);
+        defilement::rangees(ui, zone, cote + 64.0, lignes, |ui, visibles| {
+            for n in visibles {
+                let debut = n * par_ligne;
+                let fin = (debut + par_ligne).min(donnees.albums.len());
+                ligne_de_cartes(
+                    ui,
+                    cote,
+                    &donnees.albums[debut..fin],
+                    Page::Album,
+                    donnees,
+                    actions,
+                );
+            }
+        })
+    });
+}
+
+const ESPACE_CARTES: f32 = 22.0;
+
+/// Nombre de cartes par ligne, et leur côté : elles remplissent la largeur, sans être coupées.
+fn grille(largeur: f32) -> (usize, f32) {
+    let nombre = (((largeur + ESPACE_CARTES) / (136.0 + ESPACE_CARTES)) as usize).max(1);
+    let cote = (largeur + ESPACE_CARTES) / nombre as f32 - ESPACE_CARTES;
+    (nombre, cote.floor())
+}
+
+fn ligne_de_cartes(
+    ui: &mut egui::Ui,
+    cote: f32,
+    liste: &[Collection],
+    page: impl Fn(Collection) -> Page,
+    donnees: &Donnees,
+    actions: &mut Actions,
+) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = ESPACE_CARTES;
+        for collection in liste {
+            carte_collection(ui, cote, collection, &page, donnees, actions);
+        }
+    });
+}
+
+/// Page d'un artiste : photo, titres, albums et singles.
+pub fn artiste(
+    ui: &mut egui::Ui,
+    artiste: &Collection,
+    etat: &Etat,
+    donnees: &Donnees,
+    actions: &mut Actions,
+) {
+    let vide = Default::default();
+    let fiche = donnees.artistes.get(&artiste.id).unwrap_or(&vide);
+    defilement::vertical(ui, &artiste.uri, |ui, zone| {
+        zone.show(ui, |ui| {
+            banniere(ui, artiste, fiche, donnees, actions);
+            ui.add_space(22.0);
+
+            if let Some(erreur) = &fiche.erreur {
+                ui.label(RichText::new(format!("Page indisponible : {erreur}.")).color(accent()));
+                if bouton_texte(ui, "Réessayer", true) {
+                    actions.push(Action::Ouvrir(Page::Artiste(artiste.clone())));
+                }
+                return;
+            }
+            ui.label(RichText::new("Titres").font(titre(20.0)));
+            ui.add_space(6.0);
+            if fiche.chargement {
+                fenetre::lignes_squelettes(ui, 6);
+                return;
+            }
+            if fiche.morceaux.is_empty() {
+                ui.label(RichText::new("Aucun titre trouvé.").color(DISCRET));
+            }
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for (i, morceau) in fiche.morceaux.iter().enumerate() {
+                    let image = morceau.vignette.as_deref();
+                    if rangee(ui, i, morceau, image, None, true, etat, donnees, actions) {
+                        actions.push(suite(&fiche.morceaux[i..]));
+                    }
+                }
+            });
+            ui.add_space(24.0);
+            a_propos(ui, artiste, donnees);
+            ui.add_space(defilement::MARGE_BASSE);
+        })
+    });
+}
+
+/// Grande bannière : la photo se fond dans sa propre version floue.
+fn banniere(
+    ui: &mut egui::Ui,
+    artiste: &Collection,
+    fiche: &FicheArtiste,
+    donnees: &Donnees,
+    actions: &mut Actions,
+) {
+    const HAUTEUR: f32 = 210.0;
+    let (zone, _) = ui.allocate_exact_size(vec2(ui.available_width(), HAUTEUR), Sense::hover());
+    let arrondi = CornerRadius::same(14);
+    ui.painter().rect_filled(zone, arrondi, RAIL);
+    if let Some(url) = fiche.image.as_deref().or(artiste.image.as_deref()) {
+        if let Some((flou, _)) = images::obtenir_floue(ui.ctx(), url) {
+            let bande = Rect::from_min_max(pos2(0.0, 0.3), pos2(1.0, 0.7));
+            ui.painter().add(
+                RectShape::filled(zone, arrondi, Color32::from_white_alpha(230))
+                    .with_texture(flou, bande),
+            );
+        }
+        if let images::Etat::Prete(photo) = images::obtenir(ui.ctx(), url, HAUTEUR) {
+            let cadre = zone.with_min_x(zone.right() - HAUTEUR);
+            fondre(ui.painter(), cadre, photo);
+        }
+    }
+
+    let texte = Rect::from_min_max(
+        zone.min + vec2(26.0, 24.0),
+        zone.max - vec2(HAUTEUR * 0.8, 20.0),
+    );
+    let mut ui = ui.new_child(UiBuilder::new().max_rect(texte));
+    ui.label(RichText::new("Artiste").size(13.0));
+    ui.add(Label::new(RichText::new(&artiste.nom).font(titre(36.0))).truncate());
+    let detail = donnees
+        .infos
+        .get(&artiste.id)
+        .map(chiffres)
+        .unwrap_or_default();
+    ui.label(RichText::new(detail).size(13.0));
+    ui.add_space(12.0);
+    ui.horizontal(|ui| {
+        if bouton_texte(ui, "Lire", true) {
+            actions.push(Action::JouerTout(artiste.uri.clone()));
+        }
+        ui.add_space(4.0);
+        bouton_suivre(ui, artiste, donnees, actions);
+    });
+}
+
+/// « 1,2 M d'auditeurs · 48 M d'écoutes · 892 k fans »
+fn chiffres(infos: &Infos) -> String {
+    let parties = [
+        (infos.auditeurs, "auditeurs"),
+        (infos.ecoutes, "écoutes sur ListenBrainz"),
+        (infos.fans, "fans sur Deezer"),
+    ];
+    let parties: Vec<String> = parties
+        .into_iter()
+        .filter_map(|(nombre, nom)| Some(format!("{} {nom}", infos::abreger(nombre?))))
+        .collect();
+    parties.join("  ·  ")
+}
+
+/// Biographie, et d'où viennent les chiffres.
+fn a_propos(ui: &mut egui::Ui, artiste: &Collection, donnees: &Donnees) {
+    let Some(infos) = donnees.infos.get(&artiste.id) else {
+        return;
+    };
+    ui.label(RichText::new("À propos").font(titre(20.0)));
+    ui.add_space(8.0);
+    if infos.chargement {
+        for largeur in [0.95, 0.9, 0.6] {
+            let taille = vec2(ui.available_width() * largeur, 11.0);
+            let (zone, _) = ui.allocate_exact_size(taille, Sense::hover());
+            squelette(ui, zone, 5);
+            ui.add_space(6.0);
+        }
+        return;
+    }
+    match &infos.bio {
+        Some(bio) => {
+            let id = egui::Id::unique("biographie ouverte").with(&artiste.id);
+            let mut ouverte = ui.data(|d| d.get_temp(id)).unwrap_or(false);
+            // Quatre lignes d'abord, le reste à la demande.
+            let mut texte = egui::text::LayoutJob::simple(
+                bio.texte.clone(),
+                FontId::proportional(14.0),
+                DISCRET,
+                ui.available_width(),
+            );
+            if !ouverte {
+                texte.wrap.max_rows = 4;
+            }
+            let galerie = ui.painter().layout_job(texte);
+            let coupee = galerie.elided;
+            ui.label(galerie);
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if (coupee || ouverte)
+                    && bouton_texte(ui, if ouverte { "Réduire" } else { "Lire la suite" }, false)
+                {
+                    ouverte = !ouverte;
+                    ui.data_mut(|d| d.insert_temp(id, ouverte));
+                }
+                let source = RichText::new(format!("Source : {}", bio.source)).size(12.0);
+                ui.hyperlink_to(source.color(DISCRET), &bio.lien);
+            });
+        }
+        None => {
+            ui.label(RichText::new("Pas de biographie pour cet artiste.").color(DISCRET));
+        }
+    }
+    ui.add_space(8.0);
+    if infos.ecoutes.is_some() {
+        let texte = "Écoutes : celles des utilisateurs de ListenBrainz, bien moins nombreux que ceux de Spotify.";
+        let texte = RichText::new(texte).size(12.0).color(DISCRET);
+        ui.hyperlink_to(texte, "https://listenbrainz.org");
+    }
+}
+
+/// Photo dont le bord gauche s'efface progressivement.
+fn fondre(dessin: &egui::Painter, cadre: Rect, photo: egui::TextureId) {
+    const PART: f32 = 0.45;
+    let limite = cadre.left() + cadre.width() * PART;
+    let mut bord = egui::Mesh::with_texture(photo);
+    for (x, u, teinte) in [
+        (cadre.left(), 0.0, Color32::TRANSPARENT),
+        (limite, PART, Color32::WHITE),
+        // Dépasse un peu sur l'autre moitié, pour cacher la jointure.
+        (limite + 3.0, PART + 3.0 / cadre.width(), Color32::WHITE),
+    ] {
+        for (y, v) in [(cadre.top(), 0.0), (cadre.bottom(), 1.0)] {
+            bord.vertices.push(egui::epaint::Vertex {
+                pos: pos2(x, y),
+                uv: pos2(u, v),
+                color: teinte,
+            });
+        }
+    }
+    for i in 0..4 {
+        bord.add_triangle(i, i + 1, i + 2);
+    }
+    let coins = CornerRadius {
+        ne: 14,
+        se: 14,
+        ..CornerRadius::ZERO
+    };
+    let uv = Rect::from_min_max(pos2(PART, 0.0), pos2(1.0, 1.0));
+    dessin.add(
+        RectShape::filled(cadre.with_min_x(limite), coins, Color32::WHITE).with_texture(photo, uv),
+    );
+    dessin.add(bord);
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Filtre {
+    #[default]
+    Tout,
+    Albums,
+    Singles,
+}
+
+/// Colonne de droite sur la page d'un artiste.
+pub fn discographie(
+    ui: &mut egui::Ui,
+    artiste: &Collection,
+    donnees: &Donnees,
+    actions: &mut Actions,
+) {
+    ui.label(RichText::new("Discographie").font(titre(20.0)));
+    ui.add_space(10.0);
+    let id = egui::Id::unique("filtre de la discographie");
+    let mut filtre: Filtre = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    ui.horizontal(|ui| {
+        for (choix, nom) in [
+            (Filtre::Tout, "Tout"),
+            (Filtre::Albums, "Albums"),
+            (Filtre::Singles, "Singles"),
+        ] {
+            let choisi = filtre == choix;
+            let (fond, couleur) = if choisi {
+                (TEXTE, NOIR)
+            } else {
+                (SURVOL, TEXTE)
+            };
+            let texte = RichText::new(nom).size(12.5).color(couleur);
+            let bouton = egui::Button::new(texte)
+                .fill(fond)
+                .corner_radius(CornerRadius::same(ARRONDI_BOUTON))
+                .min_size(vec2(56.0, 26.0));
+            if ui.add(bouton).clicked() {
+                filtre = choix;
+            }
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(id, filtre));
+    ui.add_space(12.0);
+
+    let Some(fiche) = donnees.artistes.get(&artiste.id).filter(|f| !f.chargement) else {
+        fenetre::lignes_squelettes(ui, 6);
+        return;
+    };
+    let albums: Vec<&Collection> = fiche
+        .albums
+        .iter()
+        .filter(|a| match filtre {
+            Filtre::Tout => true,
+            Filtre::Albums => !a.single,
+            Filtre::Singles => a.single,
+        })
+        .collect();
+    if let Some(erreur) = &fiche.erreur_albums {
+        let texte = if fiche.albums.is_empty() {
+            format!("Discographie indisponible : {erreur}.")
+        } else {
+            "Liste incomplète pour l'instant : Spotify limite cette demande.".to_string()
+        };
+        ui.label(RichText::new(texte).size(12.5).color(DISCRET));
+        ui.add_space(8.0);
+        if fiche.albums.is_empty() {
+            if bouton_texte(ui, "Réessayer", true) {
+                actions.push(Action::Ouvrir(Page::Artiste(artiste.clone())));
+            }
+            return;
+        }
+    }
+    if albums.is_empty() {
+        ui.label(RichText::new("Rien dans cette catégorie.").color(DISCRET));
+        return;
+    }
+    ui.spacing_mut().item_spacing.y = 4.0;
+    let cle = format!("discographie {} {}", artiste.id, filtre as u8);
+    defilement::vertical(ui, &cle, |ui, zone| {
+        defilement::rangees(ui, zone, 64.0, albums.len(), |ui, visibles| {
+            for album in &albums[visibles] {
+                let image = album.image.as_deref();
+                let reponse = ligne_haute(ui, 64.0, image, &album.nom, &album.detail);
+                if reponse.clicked() {
+                    actions.push(Action::Ouvrir(Page::Album((*album).clone())));
+                }
+                menus::collection(&reponse, album, Page::Album, donnees, actions);
+            }
+        })
+    });
+}
+
+fn bouton_suivre(
+    ui: &mut egui::Ui,
+    artiste: &Collection,
+    donnees: &Donnees,
+    actions: &mut Actions,
+) {
+    if !donnees.peut_modifier {
+        // Sans la nouvelle autorisation, Spotify refuserait.
+        if bouton_texte(ui, "Autoriser le suivi d'artistes", false) {
+            actions.push(Action::Connecter);
+        }
+        return;
+    }
+    let suivi = donnees.aimes.get(&artiste.uri).copied().unwrap_or(false);
+    if bouton_texte(ui, if suivi { "Suivi" } else { "Suivre" }, false) {
+        actions.push(Action::Aimer(Objet::Artiste(artiste.clone()), !suivi));
+    }
+}
+
+/// Page d'une liste de morceaux : titres aimés, playlist ou album.
+pub fn liste(
+    ui: &mut egui::Ui,
+    source: Source,
+    collection: Option<&Collection>,
+    etat: &Etat,
+    donnees: &Donnees,
+    actions: &mut Actions,
+) {
+    let vide = Default::default();
+    let liste = donnees.listes.get(&source).unwrap_or(&vide);
+    let est_album = matches!(source, Source::Album(_));
+
+    if let Some(erreur) = &liste.erreur {
+        ui.label(RichText::new(format!("Contenu indisponible : {erreur}.")).color(accent()));
+        if collection.is_some() {
+            ui.label("Tu peux quand même lancer la lecture avec le bouton ci-dessous.");
+        }
+        if bouton_texte(ui, "Réessayer", true) {
+            actions.push(Action::Reessayer(source.clone()));
+        }
+        ui.add_space(12.0);
+    }
+
+    // Une clé par liste : chacune garde sa position, sa recherche et son tri.
+    let cle = format!("{source:?}");
+    let id_selection = egui::Id::unique("sélection").with(&cle);
+    let mut selection: Selection = ui.data(|d| d.get_temp(id_selection)).unwrap_or_default();
+    let choisis = selection.visibles(
+        ui.ctx(),
+        id_selection.with("résultat"),
+        &liste.morceaux,
+        &donnees.aimes,
+    );
+
+    /// Espace avant le premier titre.
+    const ESPACE: f32 = 8.0;
+    let page = ui.available_rect_before_wrap();
+    // La carte dépasse autant que le survol des lignes : son contenu reste aligné sur elles.
+    let droite = page.right() - defilement::gouttiere(ui, &cle) + 12.0;
+    // Dans une page étroite, la recherche et le tri passent sous le reste.
+    let etroite = droite - page.left() < 660.0;
+    let entete = if etroite { 184.0 } else { 136.0 };
+    let carte = Rect::from_min_max(
+        page.min - vec2(12.0, 0.0),
+        pos2(droite, page.top() + entete),
+    );
+    let total = liste.morceaux.len();
+    let nombre = choisis.as_ref().map_or(total, |c| c.len());
+    let mut dernier_visible = 0;
+    // Les titres passent sous l'en-tête : la souris ne doit pas les allumer là.
+    ui.data_mut(|d| d.insert_temp(egui::Id::unique("en-tête"), carte));
+    if nombre == 0 {
+        ui.add_space(entete + ESPACE + 6.0);
+        if liste.complete() {
+            let texte = if total == 0 {
+                "Aucun titre ici."
+            } else {
+                "Aucun titre ne correspond."
+            };
+            ui.label(RichText::new(texte).color(DISCRET));
+        } else if liste.erreur.is_none() {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            fenetre::lignes_squelettes(ui, 7);
+        }
+    } else {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let playlist = collection.filter(|_| matches!(source, Source::Playlist(_)));
+        let haut = entete + ESPACE;
+        defilement::vertical_avec(ui, &cle, haut, None, |ui, zone| {
+            defilement::rangees_sous(ui, zone, HAUTEUR_RANGEE, nombre, haut, |ui, visibles| {
+                dernier_visible = visibles.end;
+                for rang in visibles {
+                    let i = choisis.as_ref().map_or(rang, |c| c[rang]);
+                    let morceau = &liste.morceaux[i];
+                    // Les titres d'un album n'ont pas d'image propre : on prend celle de l'album.
+                    let image = morceau.vignette.as_deref().or(collection
+                        .filter(|_| est_album)
+                        .and_then(|c| c.image.as_deref()));
+                    if rangee(
+                        ui, i, morceau, image, playlist, est_album, etat, donnees, actions,
+                    ) {
+                        actions.push(match (collection, &choisis) {
+                            // Triée ou filtrée : on suit l'ordre affiché.
+                            (_, Some(c)) => suite(c[rang..].iter().map(|i| &liste.morceaux[*i])),
+                            (Some(c), None) => Action::JouerDans {
+                                contexte: c.uri.clone(),
+                                depart: morceau.uri.clone(),
+                            },
+                            (None, None) => suite(&liste.morceaux[i..]),
+                        });
+                    }
+                }
+            })
+        });
+    }
+
+    // En dernier, par-dessus les titres : ils se voient flous au travers.
+    let id = egui::Id::unique("fond de l'en-tête");
+    ui.interact(carte, id, Sense::click());
+    flou::poser(ui, carte, 14.0);
+    ui.painter().rect(
+        carte,
+        CornerRadius::same(14),
+        Color32::from_white_alpha(12),
+        Stroke::new(1.0, filet()),
+        egui::StrokeKind::Inside,
+    );
+    let mut dedans = ui.new_child(UiBuilder::new().max_rect(carte.shrink(12.0)));
+    let choisis = choisis.as_ref().map(|c| c.as_slice());
+    entete_liste(
+        &mut dedans,
+        liste,
+        choisis,
+        est_album,
+        collection,
+        donnees,
+        actions,
+    );
+    if total > 1 {
+        let bas = carte.shrink2(vec2(14.0, 14.0));
+        let mut outils = bas.with_min_y(bas.bottom() - 38.0);
+        if !etroite {
+            outils = outils.with_min_x(outils.right() - 390.0);
+        }
+        let avec_aimes = source != Source::Aimes && donnees.connexion == Connexion::Connecte;
+        let avant = selection.clone();
+        outils_liste(ui, outils, &mut selection, avec_aimes);
+        if selection != avant {
+            ui.data_mut(|d| d.insert_temp(id_selection, selection.clone()));
+            ui.ctx().request_repaint();
+        }
+    }
+
+    // Charge la suite quand on approche de la fin. Chercher ou trier demande toute la liste.
+    if (selection.active() || dernier_visible + 10 >= nombre)
+        && !liste.complete()
+        && !liste.chargement
+        && liste.erreur.is_none()
+    {
+        actions.push(Action::Charger(source));
+    }
+}
+
+/// Recherche, tri et filtre d'une liste, de gauche à droite.
+fn outils_liste(ui: &mut egui::Ui, zone: Rect, selection: &mut Selection, avec_aimes: bool) {
+    let mut ui = ui.new_child(
+        UiBuilder::new()
+            .id_salt("outils de la liste")
+            .max_rect(zone)
+            .layout(Layout::right_to_left(Align::Center)),
+    );
+    ui.spacing_mut().item_spacing.x = 8.0;
+    if avec_aimes {
+        let (couleur, aide) = if selection.aimes {
+            (accent(), "Montrer tous les titres")
+        } else {
+            (DISCRET, "Seulement les titres aimés")
+        };
+        if bouton(
+            &mut ui,
+            Icone::Coeur(selection.aimes),
+            34.0,
+            None,
+            couleur,
+            aide,
+        ) {
+            selection.aimes = !selection.aimes;
+        }
+    }
+    let trie = selection.tri != Tri::Origine;
+    let nom = if trie {
+        selection.nom_du_tri()
+    } else {
+        "Trier"
+    };
+    let reponse = bouton_texte_reponse(&mut ui, nom, trie);
+    egui::Popup::menu(&reponse).show(|ui| {
+        ui.set_width(180.0);
+        ui.spacing_mut().item_spacing.y = 2.0;
+        for (tri, nom) in TRIS {
+            if menus::entree(ui, Icone::Coche(tri == selection.tri), nom) {
+                selection.tri = tri;
+            }
+        }
+    });
+    let reste = ui.available_rect_before_wrap();
+    let place = Rect::from_center_size(reste.center(), vec2(reste.width(), 36.0));
+    champ(&mut ui, place, &mut selection.texte, "Chercher ici…");
+}
+
+/// Image, nom, nombre de titres et bouton lecture. `choisis` : titres montrés, si on a trié.
+fn entete_liste(
+    ui: &mut egui::Ui,
+    liste: &Liste,
+    choisis: Option<&[usize]>,
+    est_album: bool,
+    collection: Option<&Collection>,
+    donnees: &Donnees,
+    actions: &mut Actions,
+) {
+    // En-tête : image, nom, bouton lecture.
+    ui.horizontal(|ui| {
+        let (zone, _) = ui.allocate_exact_size(Vec2::splat(112.0), Sense::hover());
+        match collection {
+            Some(c) => peindre_pochette(ui, c.image.as_deref(), zone, 12),
+            None => {
+                ui.painter()
+                    .rect_filled(zone, CornerRadius::same(12), accent());
+                dessiner_icone(ui, Icone::Coeur(true), zone.center(), 26.0, sur_accent());
+            }
+        }
+        ui.add_space(10.0);
+        ui.vertical(|ui| {
+            ui.add_space(4.0);
+            let nom = collection.map_or("Titres aimés", |c| &c.nom);
+            ui.add(Label::new(RichText::new(nom).font(titre(28.0))).truncate());
+            let mut detail = match liste.total {
+                Some(1) => "1 titre".to_string(),
+                Some(n) => format!("{n} titres"),
+                None => String::new(),
+            };
+            if let Some(choisis) = choisis {
+                detail = format!("{} sur {detail}", choisis.len());
+                if !liste.complete() && liste.erreur.is_none() {
+                    detail = format!("{detail} · {} déjà lus…", liste.morceaux.len());
+                }
+            }
+            match collection.filter(|_| est_album) {
+                Some(album) if !album.liens_artistes.is_empty() => {
+                    artistes_cliquables(ui, &album.liens_artistes, "", 1, actions);
+                }
+                Some(album) => detail = format!("{}  {detail}", album.detail),
+                None => {}
+            }
+            ui.label(RichText::new(detail).color(DISCRET));
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let vert = Some(accent());
+                if bouton(ui, Icone::Lecture, 40.0, vert, sur_accent(), "Tout lire") {
+                    actions.push(match (collection, choisis) {
+                        (_, Some(c)) => suite(c.iter().map(|i| &liste.morceaux[*i])),
+                        (Some(c), None) => Action::Jouer(c.uri.clone()),
+                        (None, None) => suite(&liste.morceaux),
+                    });
+                }
+                let aide = "Lire en aléatoire";
+                if bouton(ui, Icone::Aleatoire, 36.0, Some(SURVOL), TEXTE, aide) {
+                    let mut uris: Vec<String> = match (collection, choisis) {
+                        (_, Some(c)) => c.iter().map(|i| liste.morceaux[*i].uri.clone()).collect(),
+                        (Some(_), None) => Vec::new(),
+                        // Tous les titres aimés, même ceux pas encore affichés.
+                        (None, None) => donnees.titres_aimes().into_iter().collect(),
+                    };
+                    filtres::melanger(&mut uris);
+                    actions.push(match (collection, choisis) {
+                        // Spotify mélange lui-même toute la playlist.
+                        (Some(c), None) => Action::JouerAleatoire(c.uri.clone()),
+                        _ => suite_uris(uris.iter()),
+                    });
+                }
+                if let (true, Some(album)) = (est_album, collection) {
+                    let aime = donnees.aimes.get(&album.uri).copied().unwrap_or(false);
+                    if coeur(ui, aime) {
+                        actions.push(Action::Aimer(Objet::Album(album.clone()), !aime));
+                    }
+                }
+                if let Some(playlist) = collection.filter(|c| donnees.suivie(c)) {
+                    let aide = if donnees.a_moi(playlist) {
+                        "Supprimer la playlist"
+                    } else {
+                        "Retirer de tes playlists"
+                    };
+                    if bouton(ui, Icone::Corbeille, 34.0, None, DISCRET, aide) {
+                        actions.push(Action::DemanderSuppression(playlist.clone()));
+                    }
+                }
+            });
+        });
+    });
+}
+
+/// Ces morceaux l'un après l'autre (100 au plus).
+fn suite<'a>(morceaux: impl IntoIterator<Item = &'a Morceau>) -> Action {
+    suite_uris(morceaux.into_iter().map(|m| &m.uri))
+}
+
+fn suite_uris<'a>(uris: impl Iterator<Item = &'a String>) -> Action {
+    Action::JouerSuite(
+        uris.filter(|uri| uri.starts_with("spotify:track:"))
+            .take(100)
+            .cloned()
+            .collect(),
+    )
+}
+
+const HAUTEUR_RANGEE: f32 = 60.0;
+
+/// Une ligne de morceau : numéro, titre, album, durée, cœur et menu. Renvoie vrai si on veut le lire.
+#[allow(clippy::too_many_arguments)]
+fn rangee(
+    ui: &mut egui::Ui,
+    numero: usize,
+    morceau: &Morceau,
+    image: Option<&str>,
+    playlist: Option<&Collection>,
+    // Comptées seulement sur les pages d'artistes et d'albums.
+    avec_ecoutes: bool,
+    etat: &Etat,
+    donnees: &Donnees,
+    actions: &mut Actions,
+) -> bool {
+    let en_cours = etat.morceau.as_ref().is_some_and(|m| m.uri == morceau.uri);
+    let taille = vec2(ui.available_width(), HAUTEUR_RANGEE);
+    let (zone, reponse) = ui.allocate_exact_size(taille, Sense::click());
+    let reponse = reponse.on_hover_cursor(egui::CursorIcon::PointingHand);
+    reponse.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &morceau.titre));
+    // `contains_pointer` reste vrai quand la souris est sur un bouton de la ligne.
+    let id_options = reponse.id.with("options");
+    let options_ouvertes: bool = ui.data(|d| d.get_temp(id_options)).unwrap_or(false);
+    let couverte = ui.data(|d| d.get_temp::<Rect>(egui::Id::unique("en-tête")));
+    let souris = ui.input(|i| i.pointer.hover_pos());
+    let cachee = couverte.zip(souris).is_some_and(|(r, s)| r.contains(s));
+    // Et la ligne reste allumée tant que son menu est ouvert.
+    if (reponse.contains_pointer() && !cachee)
+        || reponse.has_focus()
+        || reponse.context_menu_opened()
+        || options_ouvertes
+    {
+        // Un peu moins haut que la ligne, pour ne pas toucher les traits.
+        survol(ui, zone.shrink2(vec2(0.0, 2.5)), RETRAIT, RETRAIT);
+    }
+    ui.painter()
+        .hline(zone.x_range(), zone.bottom(), Stroke::new(1.0, filet()));
+
+    let milieu = zone.center().y;
+    ui.painter().text(
+        pos2(zone.left() + 12.0, milieu),
+        Align2::CENTER_CENTER,
+        numero + 1,
+        FontId::proportional(13.0),
+        if en_cours { accent() } else { DISCRET },
+    );
+    let pochette = Rect::from_center_size(pos2(zone.left() + 55.0, milieu), Vec2::splat(42.0));
+    peindre_pochette(ui, image, pochette, 7);
+
+    // L'album prend une colonne à part quand il y a la place.
+    const ACTIONS: f32 = 140.0;
+    const ECOUTES: f32 = 64.0;
+    let debut = pochette.right() + 14.0;
+    let actions_a = zone.right() - ACTIONS;
+    let fin = if avec_ecoutes {
+        if let Some(ecoutes) = donnees.ecoutes.get(&morceau.uri) {
+            ui.painter().text(
+                pos2(actions_a + 2.0, milieu),
+                Align2::RIGHT_CENTER,
+                infos::abreger(*ecoutes),
+                FontId::proportional(13.0),
+                DISCRET,
+            );
+        }
+        actions_a - ECOUTES
+    } else {
+        actions_a
+    };
+    let large = fin - debut > 330.0 && !morceau.album.is_empty();
+    let coupure = if large {
+        debut + (fin - debut) * 0.6
+    } else {
+        fin
+    };
+    let colonne = |gauche: f32, droite: f32| {
+        Rect::from_min_max(pos2(gauche, zone.top()), pos2(droite - 12.0, zone.bottom()))
+    };
+    let couleur = if en_cours { accent() } else { TEXTE };
+    deux_lignes(
+        ui,
+        colonne(debut, coupure),
+        &morceau.titre,
+        &morceau.artistes,
+        couleur,
+    );
+    if large {
+        let mut enfant = ui.new_child(
+            UiBuilder::new()
+                .max_rect(colonne(coupure, fin))
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        let album = RichText::new(&morceau.album).size(13.0).color(DISCRET);
+        enfant.add(Label::new(album).truncate().sense(Sense::hover()));
+    }
+
+    // Dessinés après la ligne : ces boutons reçoivent le clic en priorité.
+    let mut boutons = ui.new_child(
+        UiBuilder::new()
+            .id_salt(("actions", numero))
+            .max_rect(zone.with_min_x(actions_a))
+            .layout(Layout::right_to_left(Align::Center)),
+    );
+    boutons.spacing_mut().item_spacing.x = 6.0;
+    let ouvertes = menus::bouton_morceau(&mut boutons, morceau, playlist, donnees, actions);
+    if ouvertes != options_ouvertes {
+        boutons.data_mut(|d| d.insert_temp(id_options, ouvertes));
+    }
+    if donnees.connexion == Connexion::Connecte {
+        let aime = donnees.aimes.get(&morceau.uri).copied().unwrap_or(false);
+        if coeur(&mut boutons, aime) {
+            actions.push(Action::Aimer(Objet::Morceau(morceau.clone()), !aime));
+        }
+    }
+    let duree = RichText::new(minutes(morceau.duree_ms)).size(13.0);
+    boutons.label(duree.color(DISCRET));
+
+    menus::morceau(&reponse, morceau, playlist, donnees, actions);
+    reponse.clicked() && !morceau.uri.is_empty()
+}
+
+pub fn recherche(ui: &mut egui::Ui, etat: &Etat, donnees: &Donnees, actions: &mut Actions) {
+    if donnees.connexion != Connexion::Connecte {
+        ui.label("La recherche a besoin de ton compte Spotify.");
+        if bouton_texte(ui, "Connecter", true) {
+            actions.push(Action::Ouvrir(Page::Compte));
+        }
+        return;
+    }
+    let r = &donnees.recherche;
+    if let Some(erreur) = &r.erreur {
+        ui.label(RichText::new(format!("Recherche impossible : {erreur}.")).color(accent()));
+        return;
+    }
+    if r.chargement {
+        fenetre::lignes_squelettes(ui, 8);
+        return;
+    }
+    if r.texte.is_empty() {
+        ui.label(RichText::new("Tape au moins deux lettres.").color(DISCRET));
+        return;
+    }
+    if r.morceaux.is_empty()
+        && r.artistes.is_empty()
+        && r.albums.is_empty()
+        && r.playlists.is_empty()
+    {
+        ui.label(format!("Aucun résultat pour « {} ».", r.texte));
+        return;
+    }
+    defilement::vertical(ui, "recherche", |ui, zone| {
+        zone.show(ui, |ui| {
+            ui.label(RichText::new("Titres").font(titre(20.0)));
+            ui.add_space(6.0);
+            for (i, morceau) in r.morceaux.iter().enumerate() {
+                let image = morceau.vignette.as_deref();
+                if rangee(ui, i, morceau, image, None, false, etat, donnees, actions) {
+                    actions.push(Action::Jouer(morceau.uri.clone()));
+                }
+            }
+            ui.add_space(20.0);
+            collections(
+                ui,
+                "Artistes trouvés",
+                &r.artistes,
+                Page::Artiste,
+                donnees,
+                actions,
+            );
+            collections(
+                ui,
+                "Albums trouvés",
+                &r.albums,
+                Page::Album,
+                donnees,
+                actions,
+            );
+            collections(
+                ui,
+                "Playlists trouvées",
+                &r.playlists,
+                Page::Playlist,
+                donnees,
+                actions,
+            );
+        })
+    });
+}
+
+/// Un Client ID Spotify fait 32 caractères hexadécimaux.
+pub fn client_id_valide(id: &str) -> bool {
+    id.len() == 32 && id.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// Page « Mon compte » : connexion à Spotify.
+pub fn compte(ui: &mut egui::Ui, donnees: &Donnees, client_id: &mut String, actions: &mut Actions) {
+    ui.label(RichText::new("Mon compte").font(titre(28.0)));
+    ui.add_space(12.0);
+    match donnees.connexion {
+        Connexion::Connecte => {
+            if let Some(profil) = &donnees.profil {
+                ui.horizontal(|ui| {
+                    let (zone, _) = ui.allocate_exact_size(Vec2::splat(96.0), Sense::hover());
+                    fenetre::avatar(ui, profil.image.as_deref(), zone);
+                    ui.add_space(10.0);
+                    ui.label(RichText::new(&profil.nom).font(titre(24.0)));
+                });
+                ui.add_space(10.0);
+            }
+            ui.label("Ton compte Spotify est connecté.");
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if bouton_texte(ui, "Actualiser la bibliothèque", true) {
+                    actions.push(Action::Actualiser);
+                }
+                if bouton_texte(ui, "Se déconnecter", false) {
+                    actions.push(Action::Deconnecter);
+                }
+                if bouton_texte(ui, "Mettre à jour Soloist", false) {
+                    actions.push(Action::Reparer);
+                }
+            });
+        }
+        Connexion::EnCours => {
+            ui.label("Termine la connexion dans ton navigateur, puis reviens ici.");
+            ui.add_space(10.0);
+            if bouton_texte(ui, "Annuler", false) {
+                actions.push(Action::AnnulerConnexion);
+            }
+        }
+        Connexion::Deconnecte => {
+            ui.label("À faire une seule fois :");
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label("1. Ouvre ton");
+                ui.hyperlink_to(
+                    RichText::new("tableau de bord Spotify").color(accent()),
+                    "https://developer.spotify.com/dashboard",
+                );
+                ui.label("et crée une application. Coche « Web API ».");
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label("2. Comme « Redirect URI », mets exactement :");
+                ui.label(RichText::new(RETOUR).color(accent()));
+                if ui.button("Copier").clicked() {
+                    ui.ctx().copy_text(RETOUR.to_string());
+                }
+            });
+            ui.label("3. Copie le « Client ID » de l'application et colle-le ici.");
+            ui.label(
+                RichText::new(
+                    "Le « Client secret » n'est pas nécessaire : ne le colle nulle part.",
+                )
+                .color(DISCRET),
+            );
+            ui.add_space(12.0);
+            ui.add(
+                TextEdit::singleline(client_id)
+                    .hint_text("Client ID")
+                    .desired_width(360.0)
+                    .margin(Margin::symmetric(12, 8)),
+            );
+            ui.add_space(10.0);
+            let id = client_id.trim();
+            let valide = client_id_valide(id);
+            ui.add_enabled_ui(valide, |ui| {
+                if bouton_texte(ui, "Se connecter", true) {
+                    actions.push(Action::Connecter);
+                }
+            });
+            if !valide && !id.is_empty() {
+                ui.label(RichText::new("Le Client ID fait 32 caractères.").color(DISCRET));
+            }
+        }
+    }
+}
+
+pub fn bouton_texte(ui: &mut egui::Ui, texte: &str, principal: bool) -> bool {
+    bouton_texte_reponse(ui, texte, principal).clicked()
+}
+
+fn bouton_texte_reponse(ui: &mut egui::Ui, texte: &str, principal: bool) -> egui::Response {
+    let (fond, couleur) = if principal {
+        (accent(), sur_accent())
+    } else {
+        (SURVOL, TEXTE)
+    };
+    let police = titre(14.0);
+    let galerie = ui
+        .painter()
+        .layout_no_wrap(texte.to_string(), police.clone(), couleur);
+    let taille = vec2((galerie.size().x + 28.0).max(76.0), 34.0);
+    let (zone, reponse) = ui.allocate_exact_size(taille, Sense::click());
+    let reponse = reponse.on_hover_cursor(egui::CursorIcon::PointingHand);
+    reponse.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, texte));
+    ui.painter().rect_filled(zone, ARRONDI_BOUTON, fond);
+    if reponse.hovered() || reponse.has_focus() {
+        ui.painter().rect_filled(zone, ARRONDI_BOUTON, SURVOL);
+    }
+    ecrire(ui, zone.center(), Align::Center, texte, police, couleur);
+    reponse
+}

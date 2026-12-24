@@ -1,0 +1,129 @@
+<div align="center">
+
+<img src="assets/ondine.png" width="80" alt="">
+
+# Ondine
+
+**Un lecteur de musique léger pour Windows, écrit en Rust, qui utilise ton compte Spotify Premium.**
+
+[Télécharger](../../releases/latest) · [Installer](#installer) · [Compiler](#compiler-le-projet) · [Questions fréquentes](#questions-fréquentes)
+
+<img src="captures/accueil.png" width="850" alt="Page d'accueil d'Ondine : playlists, titres récents et lecture en cours">
+
+</div>
+
+> Ondine est un projet personnel. Il n'est ni fait, ni approuvé, ni soutenu par Spotify.
+> Les captures montrent le mode démo, avec des titres inventés.
+
+## Ce que fait Ondine
+
+- **Ta bibliothèque** : playlists, titres aimés, albums, écoutes récentes, recherche.
+- **Tes listes** : chercher dans une playlist, la trier, la lire en aléatoire.
+- **Les artistes** : titres, discographie, biographie et chiffres d'écoute.
+- **Le lecteur** : file d'attente, aléatoire, répétition, volume, vue plein écran.
+- **Un spectre animé** qui suit vraiment le son.
+- **Ton style** : couleur, police, forme du spectre, taille des colonnes, thème ultra léger.
+
+| Titres aimés | Artiste |
+|---|---|
+| ![Liste des titres aimés, avec recherche et tri](captures/aimes.png) | ![Page d'un artiste avec sa discographie](captures/artiste.png) |
+| **Plein écran** | **Réglages** |
+| ![Vue plein écran avec le spectre](captures/lecture.png) | ![Réglages : couleur, police et spectre](captures/reglages.png) |
+
+## Installer
+
+Il te faut **Windows 10 ou 11 (64 bits)** et un compte **Spotify Premium**.
+
+1. Télécharge l'installateur dans la [dernière version](../../releases/latest) et lance-le.
+2. Clique sur **Installer**. Ondine télécharge Soloist, le lecteur officiel, directement chez Spotify.
+3. Colle ta **clé Soloist**, créée sur [ta page Soloist](https://developer.spotify.com/dashboard/soloist).
+4. Colle ton **Client ID**. Pour l'obtenir, crée une application sur ton
+   [tableau de bord Spotify](https://developer.spotify.com/dashboard), coche « Web API » et mets
+   cette « Redirect URI » : `http://127.0.0.1:8898/callback`
+5. Ouvre Ondine et accepte la connexion dans ton navigateur.
+6. Dans l'appli Spotify, sur le même réseau, choisis **Lecteur Rust** dans la liste des appareils.
+
+L'assistant te guide à chaque étape.
+
+<img src="captures/installation.png" width="420" alt="Premier écran de l'assistant d'installation">
+
+**Windows affiche un avertissement ?** C'est normal, le fichier n'est pas signé. Si tu l'as bien
+téléchargé ici, clique sur « Informations complémentaires », puis « Exécuter quand même ».
+
+**Mettre à jour :** lance le nouvel installateur et clique sur **Mettre à jour**. Tes clés, tes
+réglages et ta connexion sont gardés.
+
+## Tes clés et tes données
+
+- Chacun utilise **ses propres clés**. Ne les partage pas et ne les publie jamais.
+- Le Client ID et la connexion sont rangés dans le Gestionnaire d'identification de Windows.
+- La clé Soloist est confiée à Soloist, qui la garde sur ton PC.
+- Ondine n'a pas besoin de ton mot de passe ni de ton « Client secret ».
+- Pour les pages d'artistes, Ondine envoie le nom ou l'identifiant public de l'artiste à
+  Wikipédia, Wikidata, Deezer, MusicBrainz et ListenBrainz. Rien sur toi.
+
+## Comment ça marche
+
+```mermaid
+flowchart LR
+    O[Ondine] -- commandes en local --> S[Soloist]
+    S -- musique --> H[Haut-parleurs]
+    O -- bibliothèque --> A[API de Spotify]
+    O -- infos des artistes --> W[Wikipédia, Deezer, ListenBrainz]
+```
+
+Ondine dessine l'interface et envoie les commandes. C'est
+[Spotify Soloist](https://developer.spotify.com/documentation/soloist) qui lit la musique.
+Soloist n'est pas dans ce dépôt : Spotify ne permet pas de le redistribuer.
+
+## Compiler le projet
+
+Installe [Rust](https://rustup.rs), télécharge le code, puis lance dans son dossier :
+
+```powershell
+cargo run --release
+```
+
+La première fois, l'assistant d'installation s'ouvre. Pour voir l'interface sans compte ni clé :
+
+```powershell
+cargo run -- --demo
+```
+
+Pour lancer les tests :
+
+```powershell
+cargo test
+```
+
+`partager.ps1` fabrique l'installateur, dans le dossier au-dessus du projet.
+
+| Fichier | Rôle |
+|---|---|
+| `src/main.rs` | Fenêtre principale et barre de lecture |
+| `src/pages.rs` | Accueil, listes, artistes, compte |
+| `src/compte.rs` | Connexion et bibliothèque Spotify |
+| `src/soloist.rs` | Dialogue avec Soloist |
+| `src/spectre.rs` | Analyse du son pour le spectre |
+| `src/reglages.rs` | Page des réglages |
+| `src/installation.rs` | Installation et mise à jour |
+
+## Questions fréquentes
+
+**Un titre s'arrête après quelques secondes, ou affiche « Titre bloqué ».**
+C'est un problème connu, surtout avec des titres jamais écoutés : la suite n'arrive pas. La cause
+exacte n'est pas connue. Attends un peu ou lance un autre titre.
+
+**La discographie d'un artiste est vide.**
+Spotify limite le nombre de demandes. Ondine s'arrête d'insister et réessaie plus tard.
+
+**Ondine dit que Soloist a expiré.**
+Chaque version de Soloist marche 90 jours. Mets-la à jour avec le bouton proposé par Ondine.
+
+**Ça marche sans Premium, ou sur Mac et Linux ?**
+Non. Il faut un compte Premium, et Ondine n'existe que pour Windows.
+
+## Mentions
+
+Spotify est une marque de Spotify AB. L'usage de Soloist et de l'API est soumis aux
+[conditions de Spotify](https://developer.spotify.com/terms).
