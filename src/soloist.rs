@@ -34,6 +34,8 @@ pub struct Morceau {
     /// Image plus légère, pour les listes et les cartes.
     pub vignette: Option<String>,
     pub duree_ms: u64,
+    /// Date d'ajout à la playlist ou aux titres aimés : « 2024-03-12T… ». Vide si inconnue.
+    pub ajoute: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -204,6 +206,9 @@ impl Etat {
                         uri: "spotify:artist:demo".into(),
                     })
                     .to_vec(),
+                // Une vraie image, pour voir les couleurs suivre la pochette.
+                pochette: std::env::var("ONDINE_POCHETTE").ok(),
+                vignette: std::env::var("ONDINE_POCHETTE").ok(),
                 ..morceau("Morceau d'essai au titre vraiment très long".into(), 0)
             }),
             volume: 60,
@@ -282,6 +287,7 @@ fn lire_morceau(item: &Value) -> Option<Morceau> {
         pochette: image(["xlarge", "large", "default"]),
         vignette: image(["default", "large", "small"]),
         duree_ms: infos["playback"]["duration_ms"].as_f64().unwrap_or(0.0) as u64,
+        ajoute: String::new(),
     })
 }
 

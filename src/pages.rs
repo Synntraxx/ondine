@@ -52,6 +52,8 @@ pub enum Action {
         depart: String,
     },
     JouerSuite(Vec<String>),
+    /// La même chose, depuis la page des titres aimés.
+    JouerAimes(Vec<String>),
     JouerTout(String),
     /// Sans playlist : en crée une nouvelle.
     AjouterA(Option<Collection>, Morceau),
@@ -60,6 +62,9 @@ pub enum Action {
     DemanderSuppression(Collection),
     Supprimer(Collection),
     Rechercher(String),
+    /// Un titre de la page de recherche : on retient qu'il vient de là.
+    JouerTrouve(Morceau),
+    OublierTrouve(String),
     OublierRecherche(String),
     OublierRecherches,
     MettreEnFile(String),
@@ -77,10 +82,15 @@ pub enum Action {
 pub type Actions = Vec<Action>;
 
 /// Colonne de gauche. Renvoie vrai quand le texte de la recherche vient de changer.
+#[allow(clippy::too_many_arguments)]
 pub fn bibliotheque(
     ui: &mut egui::Ui,
     page: &Page,
     recherche: &mut String,
+    // Recherches passées, et titres joués depuis la recherche.
+    passe: (&[String], &[Morceau]),
+    // Est-ce que ce sont les titres aimés qui passent ?
+    aimes_en_cours: bool,
     etat: &Etat,
     niveaux: &Niveaux,
     donnees: &Donnees,
@@ -97,7 +107,7 @@ pub fn bibliotheque(
         ecrire(ui, place, Align::Min, "Ondine", titre(23.0), accent());
     }
     ui.add_space(hauteur);
-    let change = champ_recherche(ui, recherche);
+    let change = champ_recherche(ui, recherche, passe, actions);
 
     let connecte = donnees.connexion == Connexion::Connecte;
     // Tout le reste défile ensemble, et la molette marche dans toute la colonne.
@@ -125,7 +135,12 @@ pub fn bibliotheque(
                     "reglages" => (Icone::Reglages, Page::Reglages),
                     _ => continue,
                 };
-                if lien(ui, icone, cible.nom(), *page == cible) {
+                let ecoutee = cible == Page::Aimes && aimes_en_cours && reglages.mini_spectre;
+                let (clic, place) = lien(ui, icone, cible.nom(), *page == cible);
+                if ecoutee {
+                    mini_spectre(ui, place, niveaux);
+                }
+                if clic {
                     actions.push(Action::Ouvrir(cible));
                 }
             }
@@ -174,10 +189,7 @@ fn playlists(
             if ecoutee { 28.0 } else { 0.0 },
         );
         if ecoutee {
-            let centre = pos2(place.right() - 18.0, place.center().y);
-            let zone = Rect::from_center_size(centre, vec2(16.0, 16.0));
-            let niveaux = (!reglages::leger()).then_some(niveaux);
-            ondes::mini(ui, zone, niveaux, accent());
+            mini_spectre(ui, place, niveaux);
         }
         if reponse.clicked() {
             actions.push(Action::Ouvrir(Page::Playlist(playlist.clone())));
@@ -186,7 +198,16 @@ fn playlists(
     }
 }
 
-fn lien(ui: &mut egui::Ui, icone: Icone, nom: &str, choisi: bool) -> bool {
+/// Petites barres au bout d'une ligne : c'est elle qu'on écoute.
+fn mini_spectre(ui: &egui::Ui, ligne: Rect, niveaux: &Niveaux) {
+    let centre = pos2(ligne.right() - 18.0, ligne.center().y);
+    let zone = Rect::from_center_size(centre, vec2(16.0, 16.0));
+    let niveaux = (!reglages::leger()).then_some(niveaux);
+    ondes::mini(ui, zone, niveaux, accent());
+}
+
+/// Un bouton du menu. Renvoie s'il est cliqué, et sa place.
+fn lien(ui: &mut egui::Ui, icone: Icone, nom: &str, choisi: bool) -> (bool, Rect) {
     let (zone, reponse) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::click());
     let reponse = reponse.on_hover_cursor(egui::CursorIcon::PointingHand);
     reponse.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, nom));
@@ -198,11 +219,16 @@ fn lien(ui: &mut egui::Ui, icone: Icone, nom: &str, choisi: bool) -> bool {
     dessiner_icone(ui, icone, pos2(zone.left() + 8.0, milieu), 7.0, couleur);
     let place = pos2(zone.left() + 30.0, milieu);
     ecrire(ui, place, Align::Min, nom, titre(14.0), couleur);
-    reponse.clicked()
+    (reponse.clicked(), zone)
 }
 
 /// Recherche dans tout Spotify. Renvoie vrai quand le texte vient de changer.
-fn champ_recherche(ui: &mut egui::Ui, texte: &mut String) -> bool {
+fn champ_recherche(
+    ui: &mut egui::Ui,
+    texte: &mut String,
+    (recherches, trouves): (&[String], &[Morceau]),
+    actions: &mut Actions,
+) -> bool {
     let (zone, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
     // Aussi large que les boutons du menu.
     let zone = Rect::from_min_max(
@@ -213,7 +239,185 @@ fn champ_recherche(ui: &mut egui::Ui, texte: &mut String) -> bool {
     if ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, Key::F)) {
         reponse.request_focus();
     }
+
+    // Ce qu'on a cherché et écouté, sous le champ, dès qu'on clique dedans.
+    let id = egui::Id::unique("recherches passées");
+    let avant = ui.data(|d| d.get_temp(id)).unwrap_or(false);
+    let mut ouvert = avant;
+    if reponse.gained_focus() || reponse.clicked() {
+        ouvert = true;
+    }
+    if reponse.changed() {
+        ouvert = texte.is_empty();
+    }
+    let fini = |i: &egui::InputState| i.key_pressed(Key::Escape) || i.key_pressed(Key::Enter);
+    if (recherches.is_empty() && trouves.is_empty()) || ui.input(fini) {
+        ouvert = false;
+    }
+    if ouvert {
+        let debut = actions.len();
+        let cadre = Frame::popup(ui.style())
+            .fill(MENU.lerp_to_gamma(accent(), 0.05))
+            .corner_radius(CornerRadius::same(14))
+            .inner_margin(Margin::same(8));
+        // Jusqu'à la barre de lecture, pas plus bas.
+        let bas = ui.ctx().content_rect().bottom() - HAUTEUR_BARRE - 12.0;
+        let place = bas - zone.bottom() - 6.0 - 18.0;
+        let liste = egui::Area::new(id)
+            .order(egui::Order::Foreground)
+            .fixed_pos(zone.left_bottom() + vec2(0.0, 6.0))
+            .show(ui.ctx(), |ui| {
+                cadre.show(ui, |ui| {
+                    ui.set_width(zone.width().max(330.0) - 18.0);
+                    recherches_passees(ui, place, recherches, trouves, actions);
+                });
+            })
+            .response
+            .rect;
+        let choisie = actions[debut..].iter().any(|a| {
+            matches!(
+                a,
+                Action::Rechercher(_) | Action::JouerTrouve(_) | Action::Ouvrir(_)
+            )
+        });
+        let ailleurs = ui.input(|i| {
+            i.pointer.any_pressed()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| !liste.contains(p) && !zone.contains(p))
+        });
+        ouvert = !choisie && !ailleurs;
+    }
+    if ouvert != avant {
+        ui.data_mut(|d| d.insert_temp(id, ouvert));
+        ui.ctx().request_repaint();
+    }
     reponse.changed()
+}
+
+const HAUTEUR_TROUVE: f32 = 52.0;
+const HAUTEUR_RECHERCHE: f32 = 36.0;
+const HAUTEUR_RUBRIQUE: f32 = 30.0;
+
+/// Combien de titres et de recherches montrer pour tenir dans `place`.
+fn partager_place(place: f32, trouves: usize, recherches: usize) -> (usize, usize) {
+    let rubriques = [trouves, recherches].iter().filter(|n| **n > 0).count();
+    let mut reste = place - rubriques as f32 * HAUTEUR_RUBRIQUE;
+    // Trois recherches gardent toujours leur place, si elles existent.
+    let gardees = recherches.min(3) as f32 * HAUTEUR_RECHERCHE;
+    let titres = trouves
+        .min(5)
+        .min(((reste - gardees) / HAUTEUR_TROUVE).max(0.0) as usize);
+    reste -= titres as f32 * HAUTEUR_TROUVE;
+    let recherches = recherches
+        .min(6)
+        .min((reste / HAUTEUR_RECHERCHE).max(0.0) as usize);
+    (titres, recherches)
+}
+
+/// Le contenu du popup : les titres joués depuis la recherche, puis les mots cherchés.
+fn recherches_passees(
+    ui: &mut egui::Ui,
+    place: f32,
+    recherches: &[String],
+    trouves: &[Morceau],
+    actions: &mut Actions,
+) {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let (titres, mots) = partager_place(place, trouves.len(), recherches.len());
+    let mut effacer = true;
+    let mut rubrique = |ui: &mut egui::Ui, nom: &str, actions: &mut Actions| {
+        let taille = vec2(ui.available_width(), HAUTEUR_RUBRIQUE);
+        let (zone, reponse) = ui.allocate_exact_size(taille, Sense::hover());
+        let gauche = zone.left_center() + vec2(8.0, 0.0);
+        ecrire(ui, gauche, Align::Min, nom, titre(13.0), TEXTE);
+        // Une seule fois, en haut : il efface les deux listes.
+        if std::mem::take(&mut effacer) {
+            let bouton = zone.with_min_x(zone.right() - 80.0);
+            let reponse = ui
+                .interact(bouton, reponse.id.with("effacer"), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            let couleur = if reponse.hovered() { TEXTE } else { DISCRET };
+            let droite = zone.right_center() - vec2(8.0, 0.0);
+            let police = FontId::proportional(12.0);
+            ecrire(ui, droite, Align::Max, "Tout effacer", police, couleur);
+            if reponse.clicked() {
+                actions.push(Action::OublierRecherches);
+            }
+        }
+    };
+    if titres > 0 {
+        rubrique(ui, "Écoutés récemment", actions);
+    }
+    for morceau in &trouves[..titres] {
+        let (zone, reponse) = ligne_popup(ui, HAUTEUR_TROUVE, &morceau.titre);
+        let survolee = reponse.contains_pointer() || reponse.has_focus();
+        let image =
+            Rect::from_center_size(pos2(zone.left() + 28.0, zone.center().y), Vec2::splat(40.0));
+        peindre_pochette(ui, morceau.vignette.as_deref(), image, 6);
+        if survolee {
+            let voile = Color32::from_black_alpha(150);
+            ui.painter().rect_filled(image, 6, voile);
+            dessiner_icone(ui, Icone::Lecture, image.center(), 6.5, TEXTE);
+        }
+        let texte = Rect::from_min_max(
+            pos2(image.right() + 12.0, zone.top()),
+            zone.max - vec2(40.0, 0.0),
+        );
+        deux_lignes(ui, texte, &morceau.titre, "", TEXTE);
+        sous_titre_artistes(ui, reponse.id, texte, morceau, actions);
+        if survolee && croix_popup(ui, zone) {
+            actions.push(Action::OublierTrouve(morceau.uri.clone()));
+        } else if reponse.clicked() {
+            actions.push(Action::JouerTrouve(morceau.clone()));
+        }
+    }
+    if mots > 0 {
+        rubrique(ui, "Recherches récentes", actions);
+    }
+    for texte in &recherches[..mots] {
+        let (zone, reponse) = ligne_popup(ui, HAUTEUR_RECHERCHE, texte);
+        let survolee = reponse.contains_pointer() || reponse.has_focus();
+        let couleur = if survolee { TEXTE } else { DISCRET };
+        let milieu = zone.center().y;
+        let icone = pos2(zone.left() + 28.0, milieu);
+        dessiner_icone(ui, Icone::Horloge, icone, 7.0, couleur);
+        let texte_zone = zone
+            .with_min_x(zone.left() + 60.0)
+            .with_max_x(zone.right() - 40.0);
+        // Seule la ligne du haut sert : on la descend au milieu.
+        let texte_zone = texte_zone.translate(vec2(0.0, 9.0));
+        deux_lignes(ui, texte_zone, texte, "", TEXTE);
+        if survolee && croix_popup(ui, zone) {
+            actions.push(Action::OublierRecherche(texte.clone()));
+        } else if reponse.clicked() {
+            actions.push(Action::Rechercher(texte.clone()));
+        }
+    }
+}
+
+/// Une ligne cliquable du popup, éclairée au survol.
+fn ligne_popup(ui: &mut egui::Ui, hauteur: f32, nom: &str) -> (Rect, egui::Response) {
+    let (zone, reponse) =
+        ui.allocate_exact_size(vec2(ui.available_width(), hauteur), Sense::click());
+    let reponse = reponse.on_hover_cursor(egui::CursorIcon::PointingHand);
+    reponse.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, nom));
+    if reponse.contains_pointer() || reponse.has_focus() {
+        ui.painter().rect_filled(zone, ARRONDI, SURVOL);
+    }
+    (zone, reponse)
+}
+
+/// La croix au bout d'une ligne du popup.
+fn croix_popup(ui: &mut egui::Ui, ligne: Rect) -> bool {
+    let centre = pos2(ligne.right() - 22.0, ligne.center().y);
+    let place = Rect::from_center_size(centre, Vec2::splat(26.0));
+    let mut enfant = ui.new_child(
+        UiBuilder::new()
+            .id_salt(("croix", ligne.top() as i32))
+            .max_rect(place),
+    );
+    bouton(&mut enfant, Icone::Fermer, 26.0, None, DISCRET, "Oublier")
 }
 
 /// Un champ avec sa loupe, et une croix pour l'effacer. Arrondi comme les boutons du menu.
@@ -237,12 +441,22 @@ fn champ(ui: &mut egui::Ui, zone: Rect, texte: &mut String, indication: &str) ->
         pos2(zone.left() + 36.0, zone.top()),
         zone.max - vec2(croix, 0.0),
     );
+    // egui centre la ligne entière, accents et jambages compris : le texte paraît trop bas.
+    // On centre ses majuscules, comme partout ailleurs.
+    let police = FontId::proportional(14.0);
+    let hauteur = ui
+        .painter()
+        .layout_no_wrap("H".into(), police.clone(), TEXTE)
+        .size()
+        .y;
+    let interieur = interieur.translate(vec2(0.0, hauteur / 2.0 - milieu_majuscules(ui, &police)));
     let mut enfant = ui.new_child(UiBuilder::new().max_rect(interieur));
     let mut reponse = enfant.put(
         interieur,
         TextEdit::singleline(texte)
             .id(egui::Id::unique("champ").with(indication))
             .hint_text(indication)
+            .font(police)
             .frame(Frame::NONE)
             .align(Align2::LEFT_CENTER)
             .desired_width(interieur.width()),
@@ -799,6 +1013,7 @@ pub fn liste(
     donnees: &Donnees,
     actions: &mut Actions,
 ) {
+    let debut_actions = actions.len();
     let vide = Default::default();
     let liste = donnees.listes.get(&source).unwrap_or(&vide);
     let est_album = matches!(source, Source::Album(_));
@@ -921,6 +1136,15 @@ pub fn liste(
         if selection != avant {
             ui.data_mut(|d| d.insert_temp(id_selection, selection.clone()));
             ui.ctx().request_repaint();
+        }
+    }
+
+    // Pour montrer plus tard que ce sont les titres aimés qui passent.
+    if source == Source::Aimes {
+        for action in &mut actions[debut_actions..] {
+            if let Action::JouerSuite(uris) = action {
+                *action = Action::JouerAimes(std::mem::take(uris));
+            }
         }
     }
 
@@ -1155,7 +1379,14 @@ fn rangee(
     } else {
         actions_a
     };
-    let large = fin - debut > 330.0 && !morceau.album.is_empty();
+    // La date d'ajout a sa colonne ; s'il manque de la place, elle passe sous l'album.
+    const DATE: f32 = 104.0;
+    let date = stockage::date_lisible(&morceau.ajoute);
+    let avec_album = !morceau.album.is_empty();
+    let colonne_date = date.is_some()
+        && (fin - debut > 330.0 + DATE || (!avec_album && fin - debut > 150.0 + DATE));
+    let fin = if colonne_date { fin - DATE } else { fin };
+    let large = fin - debut > 330.0 && avec_album;
     let coupure = if large {
         debut + (fin - debut) * 0.6
     } else {
@@ -1165,14 +1396,28 @@ fn rangee(
         Rect::from_min_max(pos2(gauche, zone.top()), pos2(droite - 12.0, zone.bottom()))
     };
     let couleur = if en_cours { accent() } else { TEXTE };
-    deux_lignes(
-        ui,
-        colonne(debut, coupure),
-        &morceau.titre,
-        &morceau.artistes,
-        couleur,
-    );
-    if large {
+    deux_lignes(ui, colonne(debut, coupure), &morceau.titre, "", couleur);
+    let zone_artistes = colonne(debut, coupure);
+    sous_titre_artistes(ui, reponse.id, zone_artistes, morceau, actions);
+    if let Some(date) = date.as_deref().filter(|_| colonne_date) {
+        let police = FontId::proportional(13.0);
+        ecrire(ui, pos2(fin, milieu), Align::Min, date, police, DISCRET);
+    }
+    if let Some(date) = date.as_deref().filter(|_| large && !colonne_date) {
+        let zone = colonne(coupure, fin);
+        for (texte, taille, y) in [(morceau.album.as_str(), 13.0, -9.0), (date, 12.0, 10.0)] {
+            let mut ligne = egui::text::LayoutJob::simple_singleline(
+                texte.to_string(),
+                FontId::proportional(taille),
+                DISCRET,
+            );
+            ligne.wrap = egui::text::TextWrapping::truncate_at_width(zone.width());
+            let haut = milieu + y - milieu_majuscules(ui, &FontId::proportional(taille));
+            let galerie = ui.painter().layout_job(ligne);
+            ui.painter()
+                .galley(pos2(zone.left(), haut), galerie, DISCRET);
+        }
+    } else if large {
         let mut enfant = ui.new_child(
             UiBuilder::new()
                 .max_rect(colonne(coupure, fin))
@@ -1236,6 +1481,7 @@ pub fn recherche(ui: &mut egui::Ui, etat: &Etat, donnees: &Donnees, actions: &mu
         ui.label(format!("Aucun résultat pour « {} ».", r.texte));
         return;
     }
+    let debut = actions.len();
     defilement::vertical(ui, "recherche", |ui, zone| {
         zone.show(ui, |ui| {
             ui.label(RichText::new("Titres").font(titre(20.0)));
@@ -1273,6 +1519,32 @@ pub fn recherche(ui: &mut egui::Ui, etat: &Etat, donnees: &Donnees, actions: &mu
             );
         })
     });
+    // Un clic ou le menu « Lire » : ce titre rejoint ceux joués depuis la recherche.
+    for action in &mut actions[debut..] {
+        if let Action::Jouer(uri) = action
+            && let Some(morceau) = r.morceaux.iter().find(|m| m.uri == *uri)
+        {
+            *action = Action::JouerTrouve(morceau.clone());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn le_popup_tient_dans_la_fenetre() {
+        assert_eq!(partager_place(560.0, 20, 20), (5, 6));
+        assert_eq!(partager_place(560.0, 0, 20), (0, 6));
+        assert_eq!(partager_place(560.0, 20, 0), (5, 0));
+        for place in [40, 200, 380, 500] {
+            let (t, r) = partager_place(place as f32, 20, 20);
+            let prise =
+                2.0 * HAUTEUR_RUBRIQUE + t as f32 * HAUTEUR_TROUVE + r as f32 * HAUTEUR_RECHERCHE;
+            assert!(prise <= place as f32 || (t, r) == (0, 0));
+        }
+    }
 }
 
 /// Un Client ID Spotify fait 32 caractères hexadécimaux.

@@ -134,6 +134,11 @@ pub fn processus_principal(chemin: &Path) -> Option<u32> {
         .map(|p| p.pid().as_u32())
 }
 
+/// Ce processus tourne-t-il encore ?
+pub fn existe(pid: u32) -> bool {
+    lister().is_some_and(|s| s.process(sysinfo::Pid::from_u32(pid)).is_some())
+}
+
 /// Mémoire utilisée par Ondine et Soloist, en octets, mise à jour toutes les trois secondes.
 pub fn suivre_memoire(soloist: Option<PathBuf>) -> Arc<AtomicU64> {
     let total = Arc::new(AtomicU64::new(0));

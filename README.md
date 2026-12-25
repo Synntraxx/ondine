@@ -21,14 +21,18 @@
 - **Tes listes** : chercher dans une playlist, la trier, la lire en aléatoire.
 - **Les artistes** : titres, discographie, biographie et chiffres d'écoute.
 - **Le lecteur** : file d'attente, aléatoire, répétition, volume, vue plein écran.
+- **La recherche** retient tes derniers mots et les titres que tu as lancés depuis elle.
+- **La double sortie** : la même musique dans ton casque et sur une enceinte.
 - **Un spectre animé** qui suit vraiment le son.
-- **Ton style** : couleur, police, forme du spectre, taille des colonnes, thème ultra léger.
+- **Ton style** : couleur (la tienne ou celle de la pochette), police, forme du spectre, taille des colonnes, thème ultra léger.
 
 | Titres aimés | Artiste |
 |---|---|
 | ![Liste des titres aimés, avec recherche et tri](captures/aimes.png) | ![Page d'un artiste avec sa discographie](captures/artiste.png) |
 | **Plein écran** | **Réglages** |
 | ![Vue plein écran avec le spectre](captures/lecture.png) | ![Réglages : couleur, police et spectre](captures/reglages.png) |
+| **Recherche** | **Double sortie** |
+| ![Derniers titres lancés et derniers mots cherchés](captures/recherche.png) | ![Choix du deuxième appareil, de son volume et de son retard](captures/double.png) |
 
 ## Installer
 
@@ -105,6 +109,7 @@ cargo test
 | `src/compte.rs` | Connexion et bibliothèque Spotify |
 | `src/soloist.rs` | Dialogue avec Soloist |
 | `src/spectre.rs` | Analyse du son pour le spectre |
+| `src/double.rs` | Double sortie |
 | `src/reglages.rs` | Page des réglages |
 | `src/installation.rs` | Installation et mise à jour |
 
@@ -113,6 +118,11 @@ cargo test
 **Un titre s'arrête après quelques secondes, ou affiche « Titre bloqué ».**
 C'est un problème connu, surtout avec des titres jamais écoutés : la suite n'arrive pas. La cause
 exacte n'est pas connue. Attends un peu ou lance un autre titre.
+
+**La double sortie ne joue pas, ou fait un écho.**
+Le deuxième appareil se choisit dans **Réglages > Double sortie**. S'il est réservé par un autre
+logiciel, Ondine le dit. Pour l'écho, mets l'appareil Bluetooth en sortie de Windows, puis monte le
+retard dans Ondine.
 
 **La discographie d'un artiste est vide.**
 Spotify limite le nombre de demandes. Ondine s'arrête d'insister et réessaie plus tard.

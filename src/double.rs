@@ -1,0 +1,415 @@
+//! Double sortie : le son de Soloist, rejoué en direct sur un deuxième appareil.
+//!
+//! Soloist joue sur la sortie normale de Windows. On écoute ce qu'il joue, et on l'envoie aussi
+//! ailleurs, avec un tout petit retard. Rien n'est enregistré.
+
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use wasapi::{AudioClient, DeviceEnumerator, Direction, SampleType, StreamMode, WaveFormat};
+
+use crate::{moteur, reglages};
+
+type Resultat<T> = Result<T, Box<dyn std::error::Error>>;
+/// Un instant de son : gauche et droite.
+type Son = [f32; 2];
+
+const FREQUENCE: usize = 48_000;
+const OCTETS: usize = 8;
+/// Réserve minimale : Windows livre le son par paquets de 10 ms.
+const RESERVE: usize = FREQUENCE / 50;
+/// Son déjà confié à l'appareil, d'avance.
+const AVANCE: usize = FREQUENCE / 40;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Appareil {
+    pub id: String,
+    pub nom: String,
+    /// La sortie normale de Windows : Soloist y joue déjà.
+    pub principal: bool,
+}
+
+struct Connus {
+    appareils: Vec<Appareil>,
+    date: Option<Instant>,
+}
+
+static CONNUS: Mutex<Connus> = Mutex::new(Connus {
+    appareils: Vec::new(),
+    date: None,
+});
+/// Ce qui empêche la deuxième sortie de marcher, s'il y a un problème.
+static PROBLEME: Mutex<Option<String>> = Mutex::new(None);
+
+/// Les sorties branchées. La liste est relue de temps en temps, sans faire attendre l'interface.
+pub fn appareils(rafraichir: impl FnOnce() + Send + 'static) -> Vec<Appareil> {
+    let mut connus = CONNUS.lock().unwrap();
+    if connus
+        .date
+        .is_none_or(|d| d.elapsed() > Duration::from_secs(3))
+    {
+        connus.date = Some(Instant::now());
+        thread::spawn(move || {
+            let _ = wasapi::initialize_mta();
+            if let Ok(liste) = lister_ou_inventer() {
+                CONNUS.lock().unwrap().appareils = liste;
+                rafraichir();
+            }
+        });
+    }
+    connus.appareils.clone()
+}
+
+pub fn probleme() -> Option<String> {
+    PROBLEME.lock().unwrap().clone()
+}
+
+/// En mode démo, des appareils inventés : les vrais n'ont rien à faire sur une capture d'écran.
+fn lister_ou_inventer() -> Resultat<Vec<Appareil>> {
+    if !std::env::args().any(|a| a == "--demo") {
+        return lister();
+    }
+    let noms = ["Casque", "Enceinte du salon", "Écran"];
+    let appareil = |(i, nom): (usize, &str)| Appareil {
+        id: format!("demo{i}"),
+        nom: nom.into(),
+        principal: i == 0,
+    };
+    Ok(noms.into_iter().enumerate().map(appareil).collect())
+}
+
+fn lister() -> Resultat<Vec<Appareil>> {
+    let enumerateur = DeviceEnumerator::new()?;
+    let principal = enumerateur
+        .get_default_device(Direction::Render)
+        .and_then(|a| a.get_id())
+        .unwrap_or_default();
+    let liste = enumerateur.get_device_collection(Direction::Render)?;
+    let mut appareils = Vec::new();
+    for i in 0..liste.get_nbr_devices()? {
+        let appareil = liste.get_device_at_index(i)?;
+        let id = appareil.get_id()?;
+        appareils.push(Appareil {
+            nom: appareil.get_friendlyname()?,
+            principal: id == principal,
+            id,
+        });
+    }
+    Ok(appareils)
+}
+
+/// À lancer une fois. Ne fait rien tant qu'aucune deuxième sortie n'est choisie.
+pub fn demarrer(soloist: PathBuf) {
+    thread::spawn(move || {
+        let _ = wasapi::initialize_mta();
+        loop {
+            let id = reglages::actuels().sortie2.clone();
+            if id.is_empty() {
+                *PROBLEME.lock().unwrap() = None;
+                thread::sleep(Duration::from_millis(300));
+                continue;
+            }
+            let resultat = rejouer(&soloist, &id);
+            let probleme = resultat.err().map(|e| {
+                // Les erreurs de Windows sont en anglais, avec un code : on les résume.
+                if format!("{e:?}").contains("8889000A") {
+                    "une autre application garde cet appareil pour elle seule".into()
+                } else if e.is::<wasapi::WasapiError>() {
+                    "Windows refuse cet appareil, ou il vient d'être débranché".into()
+                } else {
+                    e.to_string()
+                }
+            });
+            let rate = probleme.is_some();
+            *PROBLEME.lock().unwrap() = probleme;
+            if rate {
+                thread::sleep(Duration::from_secs(2));
+            }
+        }
+    });
+}
+
+/// Rejoue le son de Soloist sur l'appareil `id`, jusqu'à ce qu'on en choisisse un autre.
+fn rejouer(soloist: &Path, id: &str) -> Resultat<()> {
+    let pid = moteur::processus_principal(soloist).ok_or("Soloist ne tourne pas")?;
+    rejouer_programme(pid, id, || {
+        let r = reglages::actuels();
+        Consigne {
+            continuer: r.sortie2 == id,
+            volume: r.sortie2_volume / 100.0,
+            retard: r.sortie2_retard,
+        }
+    })
+}
+
+struct Consigne {
+    continuer: bool,
+    volume: f32,
+    /// En millièmes de seconde.
+    retard: f32,
+}
+
+fn rejouer_programme(pid: u32, id: &str, consigne: impl Fn() -> Consigne) -> Resultat<()> {
+    /// Sans son pendant ce temps, on laisse l'appareil se reposer.
+    const SILENCE: Duration = Duration::from_secs(10);
+    let enumerateur = DeviceEnumerator::new()?;
+    let est_principal = || {
+        enumerateur
+            .get_default_device(Direction::Render)
+            .and_then(|a| a.get_id())
+            .is_ok_and(|principal| principal == id)
+    };
+    if est_principal() {
+        return Err("cet appareil est déjà la sortie principale de Windows".into());
+    }
+    let format = WaveFormat::new(32, 32, SampleType::Float, FREQUENCE, 2, None);
+
+    let mut ecoute = AudioClient::new_application_loopback_client(pid, true)?;
+    let mode = StreamMode::EventsShared {
+        autoconvert: true,
+        buffer_duration_hns: 0,
+    };
+    ecoute.initialize_client(&format, Direction::Capture, mode, None)?;
+    let evenement = ecoute.set_get_eventhandle()?;
+    let entree = ecoute.get_audiocaptureclient()?;
+
+    let mut sortie = enumerateur
+        .get_device(id)
+        .and_then(|a| a.get_iaudioclient())
+        .map_err(|_| "appareil débranché ou éteint")?;
+    let mode = StreamMode::PollingShared {
+        autoconvert: true,
+        buffer_duration_hns: 500_000,
+    };
+    sortie.initialize_client(&format, Direction::Render, mode, None)?;
+    let rendu = sortie.get_audiorenderclient()?;
+    ecoute.start_stream()?;
+    *PROBLEME.lock().unwrap() = None;
+
+    let mut tampon = Tampon::default();
+    let mut octets = VecDeque::new();
+    let mut volume = consigne().volume;
+    let mut joue = false;
+    let (mut dernier_son, mut verification) = (Instant::now(), Instant::now());
+    loop {
+        let consigne = consigne();
+        if !consigne.continuer {
+            break;
+        }
+        let _ = evenement.wait_for_event(if joue { 10 } else { 200 });
+        while entree.get_next_packet_size()?.unwrap_or(0) > 0 {
+            let infos = entree.read_from_device_to_deque(&mut octets)?;
+            let muet = infos.flags.silent;
+            let complet = octets.len() / OCTETS * OCTETS;
+            let recu: Vec<u8> = octets.drain(..complet).collect();
+            for o in recu.chunks_exact(OCTETS) {
+                let gauche = f32::from_le_bytes([o[0], o[1], o[2], o[3]]);
+                let droite = f32::from_le_bytes([o[4], o[5], o[6], o[7]]);
+                let son = if muet { [0.0; 2] } else { [gauche, droite] };
+                if son != [0.0; 2] {
+                    dernier_son = Instant::now();
+                }
+                tampon.file.push_back(son);
+            }
+        }
+
+        if verification.elapsed() > Duration::from_secs(2) {
+            verification = Instant::now();
+            if est_principal() {
+                return Err("cet appareil est déjà la sortie principale de Windows".into());
+            }
+            // Soloist a pu redémarrer : son ancien numéro ne donnerait plus que du silence.
+            if dernier_son.elapsed() > SILENCE && !moteur::existe(pid) {
+                break;
+            }
+        }
+
+        if dernier_son.elapsed() > SILENCE {
+            if joue {
+                sortie.stop_stream()?;
+                joue = false;
+            }
+            tampon = Tampon::default();
+            continue;
+        }
+        let avance = sortie.get_current_padding()? as usize;
+        let place = sortie.get_available_space_in_frames()? as usize;
+        let nombre = AVANCE.saturating_sub(avance).min(place);
+        if nombre > 0 {
+            let retard = (consigne.retard.max(0.0) * FREQUENCE as f32 / 1000.0) as usize;
+            let mut envoi = Vec::with_capacity(nombre * OCTETS);
+            for son in tampon.produire(nombre, RESERVE + retard) {
+                // Le volume glisse : un saut ferait un « clic ».
+                volume += (consigne.volume - volume) * 0.002;
+                for voie in son {
+                    envoi.extend_from_slice(&(voie * volume).to_le_bytes());
+                }
+            }
+            rendu.write_to_device(&envoi, None)?;
+        }
+        if !joue {
+            sortie.start_stream()?;
+            joue = true;
+        }
+    }
+    if joue {
+        sortie.stop_stream()?;
+    }
+    ecoute.stop_stream()?;
+    Ok(())
+}
+
+/// Le son en attente entre les deux appareils.
+///
+/// Leurs horloges ne vont jamais exactement à la même vitesse : on lit un tout petit peu plus
+/// vite ou plus lentement (0,2 % au plus, inaudible) pour garder toujours la même réserve.
+#[derive(Default)]
+struct Tampon {
+    file: VecDeque<Son>,
+    /// Réserve voulue.
+    cible: usize,
+    /// Écart moyen avec elle.
+    ecart: f64,
+    /// Place entre deux échantillons.
+    phase: f64,
+    /// Assez de réserve pour jouer ?
+    pret: bool,
+}
+
+impl Tampon {
+    fn produire(&mut self, nombre: usize, cible: usize) -> Vec<Son> {
+        const TROP: usize = FREQUENCE / 10;
+        if cible != self.cible {
+            self.cible = cible;
+            self.pret = false;
+        }
+        if !self.pret && self.file.len() >= cible + nombre + 4 {
+            self.pret = true;
+            self.raccourcir(cible + nombre);
+        }
+        if !self.pret {
+            return vec![[0.0; 2]; nombre];
+        }
+        if self.file.len() > cible + nombre + TROP {
+            self.raccourcir(cible + nombre);
+        }
+        let ecart = self.file.len() as f64 - (cible + nombre) as f64;
+        self.ecart += (ecart - self.ecart) * 0.02;
+        let vitesse = 1.0 + (self.ecart / FREQUENCE as f64 * 0.1).clamp(-0.002, 0.002);
+        (0..nombre)
+            .map(|_| {
+                if self.file.len() < 4 {
+                    // Plus rien à jouer : on refait une réserve avant de reprendre.
+                    self.pret = false;
+                    return [0.0; 2];
+                }
+                let t = self.phase as f32;
+                let son = std::array::from_fn(|voie| {
+                    entre(std::array::from_fn(|i| self.file[i][voie]), t)
+                });
+                self.phase += vitesse;
+                while self.phase >= 1.0 {
+                    self.phase -= 1.0;
+                    self.file.pop_front();
+                }
+                son
+            })
+            .collect()
+    }
+
+    fn raccourcir(&mut self, taille: usize) {
+        let trop = self.file.len().saturating_sub(taille);
+        self.file.drain(..trop);
+        self.ecart = 0.0;
+    }
+}
+
+/// Courbe douce entre le deuxième et le troisième point.
+fn entre([a, b, c, d]: [f32; 4], t: f32) -> f32 {
+    b + 0.5 * t * (c - a + t * (2.0 * a - 5.0 * b + 4.0 * c - d + t * (3.0 * (b - c) + d - a)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn garde_la_meme_reserve() {
+        // Le premier appareil va 0,05 % plus vite que le deuxième, pendant cinq minutes.
+        let mut tampon = Tampon::default();
+        let (mut recu, mut n) = (0.0, 0_u64);
+        let (mut coupures, mut saut, mut avant) = (0, 0.0_f32, 0.0);
+        for tour in 0..30_000 {
+            recu += 480.0 * 1.0005;
+            while (n as f64) < recu {
+                let v = (n as f32 % 480.0 / 480.0 * std::f32::consts::TAU).sin();
+                tampon.file.push_back([v, -v]);
+                n += 1;
+            }
+            for [g, d] in tampon.produire(480, RESERVE) {
+                assert_eq!(g, -d);
+                if tour > 10 {
+                    saut = saut.max((g - avant).abs());
+                }
+                avant = g;
+            }
+            coupures += usize::from(tour > 10 && !tampon.pret);
+        }
+        assert_eq!(coupures, 0);
+        // Une onde continue : aucun « clic ».
+        assert!(saut < 0.02, "saut de {saut}");
+        assert!(tampon.file.len() < RESERVE + 3000);
+    }
+
+    #[test]
+    fn le_retard_se_regle() {
+        let mut tampon = Tampon::default();
+        let mut silence = 0;
+        // Un son constant : on compte le silence du début.
+        for _ in 0..100 {
+            tampon.file.extend([[1.0; 2]; 480]);
+            let sons = tampon.produire(480, RESERVE + 4800);
+            silence += sons.iter().filter(|s| s[0] == 0.0).count();
+        }
+        assert!((4800..7200).contains(&silence), "{silence}");
+    }
+
+    /// Joue vraiment, sur un vrai deuxième appareil, le son d'un autre programme.
+    /// $env:ONDINE_PID = '1234'; cargo test rejoue_ailleurs -- --ignored --nocapture
+    #[test]
+    #[ignore = "a besoin d'un programme qui joue du son et de deux sorties"]
+    fn rejoue_ailleurs() {
+        let pid = std::env::var("ONDINE_PID").unwrap().parse().unwrap();
+        let _ = wasapi::initialize_mta();
+        let mut reussis = 0;
+        for appareil in lister().unwrap().into_iter().filter(|a| !a.principal) {
+            let id = appareil.id.clone();
+            let mesure = thread::spawn(move || {
+                let _ = wasapi::initialize_mta();
+                let appareil = DeviceEnumerator::new().unwrap().get_device(&id).unwrap();
+                let compteur = appareil.get_audiometerinformation().unwrap();
+                let lire = |_| {
+                    thread::sleep(Duration::from_millis(50));
+                    usize::from(compteur.get_peak_value().unwrap() > 0.0)
+                };
+                (0..40).map(lire).sum::<usize>()
+            });
+            let debut = Instant::now();
+            let resultat = rejouer_programme(pid, &appareil.id, || Consigne {
+                continuer: debut.elapsed() < Duration::from_secs(2),
+                volume: 1.0,
+                retard: 0.0,
+            });
+            let vus = mesure.join().unwrap();
+            println!(
+                "{} : {resultat:?}, son présent {vus} fois sur 40",
+                appareil.nom
+            );
+            reussis += usize::from(resultat.is_ok() && vus > 25);
+        }
+        assert!(reussis > 0);
+    }
+}

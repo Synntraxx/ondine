@@ -134,8 +134,8 @@ impl Fond {
             actuelle: None,
             precedente: None,
             changement: Instant::now(),
-            couleur: accent(),
-            ancienne_couleur: accent(),
+            couleur: reglages::principale(),
+            ancienne_couleur: reglages::principale(),
             teinte_menus: Color32::TRANSPARENT,
             leger: reglages::leger(),
             fixe: false,
@@ -147,7 +147,10 @@ impl Fond {
         let couleur = MENU.lerp_to_gamma(self.couleur(), 0.09);
         if self.teinte_menus != couleur {
             self.teinte_menus = couleur;
-            ctx.global_style_mut(|style| style.visuals.window_fill = couleur);
+            ctx.global_style_mut(|style| {
+                style.visuals.window_fill = couleur;
+                style.visuals.selection.bg_fill = accent();
+            });
         }
     }
 
@@ -158,7 +161,16 @@ impl Fond {
     /// Couleur du spectre et des barres, accordée à la pochette.
     pub fn couleur(&self) -> Color32 {
         if self.fixe {
-            return accent();
+            reglages::principale()
+        } else {
+            self.couleur_pochette()
+        }
+    }
+
+    /// Couleur de la pochette en cours, ou la couleur principale s'il n'y en a pas.
+    fn couleur_pochette(&self) -> Color32 {
+        if self.actuelle.is_none() {
+            return reglages::principale();
         }
         self.ancienne_couleur
             .lerp_to_gamma(self.couleur, self.avance())
@@ -171,7 +183,13 @@ impl Fond {
             self.leger = leger;
             acrylique(!leger);
         }
-        self.fixe = leger || !reglages::actuels().couleur_pochette;
+        let options = reglages::actuels();
+        self.fixe = leger || !options.couleur_pochette;
+        reglages::teinter(if leger || !options.boutons_pochette {
+            reglages::principale()
+        } else {
+            self.couleur_pochette()
+        });
         // Pas d'image floue à préparer ni à garder en version légère.
         let pochette = pochette.filter(|_| !leger);
         if leger {
@@ -188,7 +206,7 @@ impl Fond {
             && let Some((texture, couleur)) = images::obtenir_floue(ui.ctx(), url)
             && self.actuelle != Some(texture)
         {
-            self.ancienne_couleur = self.couleur();
+            self.ancienne_couleur = self.couleur_pochette();
             self.couleur = couleur;
             self.precedente = self.actuelle.replace(texture);
             self.changement = Instant::now();

@@ -209,7 +209,9 @@ impl Donnees {
                     if aime {
                         *total += 1;
                         liste.decalage += 1;
-                        liste.morceaux.insert(0, morceau.clone());
+                        let ajoute = stockage::aujourdhui();
+                        let morceau = morceau.clone();
+                        liste.morceaux.insert(0, Morceau { ajoute, ..morceau });
                     }
                 }
             }
@@ -294,6 +296,8 @@ struct AimesGardes {
 #[serde(default)]
 struct ListeGardee {
     version: String,
+    /// Faux dans les fichiers d'avant les dates d'ajout : la playlist est alors relue.
+    dates: bool,
     liste: Liste,
 }
 
@@ -371,6 +375,9 @@ impl Compte {
                 artistes: format!("Artiste {}", n % 7 + 1),
                 album: format!("Album fictif {}", n % 5 + 1),
                 duree_ms: 180_000 + n * 1_700,
+                ajoute: stockage::date_du_jour(
+                    (stockage::maintenant() / 86_400 - (n - 1) * n) as i64,
+                ),
                 liens_artistes: vec![Artiste {
                     nom: format!("Artiste {}", n % 7 + 1),
                     uri: "spotify:artist:demo".into(),
@@ -1361,6 +1368,7 @@ impl Ouvrier {
             && let Some((nom, version)) = &garde
             && let Some(gardee) = stockage::lire::<ListeGardee>(nom)
             && gardee.version == *version
+            && (gardee.dates || matches!(source, Source::Album(_)))
             && !gardee.liste.morceaux.is_empty()
         {
             if let Source::Album(_) = source {
@@ -1398,10 +1406,16 @@ impl Ouvrier {
         let entrees = tableau(&page["items"]);
         let nouveaux: Vec<Morceau> = entrees
             .iter()
-            .filter_map(|entree| match source {
-                Source::Aimes => lire_piste(&entree["track"]),
-                Source::Playlist(_) => lire_piste(&entree["item"]),
-                Source::Album(_) => lire_piste(entree),
+            .filter_map(|entree| {
+                let piste = match source {
+                    Source::Aimes => &entree["track"],
+                    Source::Playlist(_) => &entree["item"],
+                    Source::Album(_) => entree,
+                };
+                Some(Morceau {
+                    ajoute: texte(&entree["added_at"]),
+                    ..lire_piste(piste)?
+                })
             })
             .collect();
         let uris: Vec<String> = nouveaux.iter().map(|m| m.uri.clone()).collect();
@@ -1412,6 +1426,8 @@ impl Ouvrier {
             && let Some(gardee) = stockage::lire::<Liste>("listes/aimes")
             && gardee.total == Some(entier(&page["total"]))
             && gardee.morceaux.len() >= uris.len()
+            // Gardée avant l'arrivée des dates d'ajout : à relire.
+            && gardee.morceaux.iter().all(|m| !m.ajoute.is_empty())
             && gardee
                 .morceaux
                 .iter()
@@ -1449,7 +1465,12 @@ impl Ouvrier {
                 && (liste.complete() || etape)
             {
                 let liste = liste.clone();
-                stockage::ecrire(&nom, &ListeGardee { version, liste });
+                let gardee = ListeGardee {
+                    version,
+                    dates: true,
+                    liste,
+                };
+                stockage::ecrire(&nom, &gardee);
             }
         });
     }
@@ -1642,6 +1663,7 @@ fn lire_piste(piste: &Value) -> Option<Morceau> {
         pochette,
         vignette,
         duree_ms: piste["duration_ms"].as_u64().unwrap_or(0),
+        ajoute: String::new(),
     })
 }
 

@@ -5,6 +5,7 @@
 
 mod compte;
 mod defilement;
+mod double;
 mod fenetre;
 mod filtres;
 mod flou;
@@ -107,8 +108,35 @@ struct Ondine {
     /// Recherches passées, la dernière en premier, et la date de celle-ci.
     recherches: Vec<String>,
     derniere_recherche: Option<Instant>,
+    /// Titres lancés depuis la page de recherche, le dernier en premier.
+    trouves: Vec<Morceau>,
+    aimes_lances: Option<AimesLances>,
     memoire: Arc<AtomicU64>,
     mesures: Mesures,
+}
+
+/// Les titres aimés lancés depuis Ondine. Spotify n'y voit qu'une suite de morceaux, sans nom :
+/// c'est à nous de retenir d'où ils viennent.
+struct AimesLances {
+    uris: HashSet<String>,
+    /// Ce qui passait juste avant : Soloist peut mettre un moment à l'oublier.
+    contexte_avant: String,
+}
+
+/// Est-ce que ce sont les titres aimés qui passent ?
+fn aimes_en_cours(etat: &Etat, lances: Option<&AimesLances>) -> bool {
+    let Some(morceau) = &etat.morceau else {
+        return false;
+    };
+    // Lancés depuis l'appli Spotify, ils portent ce nom-là.
+    if etat.contexte.ends_with(":collection") {
+        return true;
+    }
+    lances.is_some_and(|l| {
+        let autre_playlist =
+            etat.contexte.starts_with("spotify:playlist:") && etat.contexte != l.contexte_avant;
+        l.uris.contains(&morceau.uri) && !autre_playlist
+    })
 }
 
 /// Le volume glisse vers sa cible au lieu de sauter d'un coup.
@@ -145,6 +173,7 @@ impl Ondine {
         // Pratique pour travailler sur une page précise : --demo --aimes ou --demo --artiste
         let option = |nom: &str| demo && std::env::args().any(|a| a == nom);
         let page = if option("--aimes") {
+            client.etat.lock().unwrap().contexte = "demo:collection".into();
             Page::Aimes
         } else if option("--artiste") {
             Page::Artiste(Compte::artiste_demo())
@@ -188,6 +217,8 @@ impl Ondine {
             a_supprimer: None,
             recherches: stockage::lire("recherches").unwrap_or_default(),
             derniere_recherche: None,
+            trouves: stockage::lire("trouves").unwrap_or_default(),
+            aimes_lances: None,
             memoire,
             mesures: Mesures::new(),
         }
@@ -228,7 +259,8 @@ impl Ondine {
                 pos2(image.right() + 14.0, gauche.top()),
                 gauche.max - vec2(44.0, 0.0),
             );
-            deux_lignes(ui, texte, &morceau.titre, &morceau.artistes, TEXTE);
+            deux_lignes(ui, texte, &morceau.titre, "", TEXTE);
+            sous_titre_artistes(ui, id, texte, morceau, actions);
             if donnees.connexion == Connexion::Connecte {
                 let zone_coeur = Rect::from_center_size(
                     pos2(gauche.right() - 20.0, gauche.center().y),
@@ -556,6 +588,17 @@ impl Ondine {
 
     fn executer(&mut self, ctx: &egui::Context, action: Action, appareil: &str) {
         let connecte = self.compte.donnees.lock().unwrap().connexion == Connexion::Connecte;
+        if matches!(
+            action,
+            Action::Jouer(_)
+                | Action::JouerAleatoire(_)
+                | Action::JouerDans { .. }
+                | Action::JouerTout(_)
+                | Action::JouerSuite(_)
+                | Action::JouerTrouve(_)
+        ) {
+            self.aimes_lances = None;
+        }
         match action {
             Action::Ouvrir(page) => {
                 if let Page::Artiste(artiste) = &page {
@@ -615,8 +658,28 @@ impl Ondine {
             Action::OublierRecherches => {
                 self.recherches.clear();
                 stockage::ecrire("recherches", &self.recherches);
+                self.trouves.clear();
+                stockage::ecrire("trouves", &self.trouves);
+            }
+            Action::JouerTrouve(morceau) => {
+                self.client.jouer(&morceau.uri);
+                if reglages::actuels().garder_recherches {
+                    noter_trouve(&mut self.trouves, morceau);
+                    stockage::ecrire("trouves", &self.trouves);
+                }
+            }
+            Action::OublierTrouve(uri) => {
+                self.trouves.retain(|m| m.uri != uri);
+                stockage::ecrire("trouves", &self.trouves);
             }
             Action::JouerSuite(uris) => self.compte.lire_morceaux(uris, appareil),
+            Action::JouerAimes(uris) => {
+                self.aimes_lances = Some(AimesLances {
+                    uris: uris.iter().cloned().collect(),
+                    contexte_avant: self.contexte.clone(),
+                });
+                self.compte.lire_morceaux(uris, appareil);
+            }
             Action::MettreEnFile(uri) => self.client.mettre_en_file(&uri),
             Action::Aimer(objet, aime) if connecte => self.compte.aimer(objet, aime),
             Action::Aimer(..) => {}
@@ -632,6 +695,7 @@ impl Ondine {
             Action::Deconnecter => {
                 self.verifies.clear();
                 self.recherches.clear();
+                self.trouves.clear();
                 self.compte.deconnecter();
             }
             Action::Actualiser => self.compte.actualiser(),
@@ -905,6 +969,8 @@ impl eframe::App for Ondine {
                     ui,
                     &self.page,
                     &mut self.recherche,
+                    (&self.recherches, &self.trouves),
+                    aimes_en_cours(&etat, self.aimes_lances.as_ref()),
                     &etat,
                     &self.niveaux,
                     &donnees,
@@ -1004,9 +1070,23 @@ fn poignees_colonnes(ui: &egui::Ui, ecran: Rect, gauche: f32, droite: f32) {
             reglages::elargir(nom == "gauche", Some(voulue), actuelles, ecran.width());
             ui.ctx().request_repaint();
         }
-        if reponse.hovered() || reponse.dragged() {
+        // Le trait n'apparaît qu'après une seconde : en passant dessus, rien ne clignote.
+        const ATTENTE: f64 = 1.0;
+        let maintenant = ui.input(|i| i.time);
+        let depuis: Option<f64> = ui.data(|d| d.get_temp(id)).flatten();
+        let depuis = reponse.hovered().then(|| depuis.unwrap_or(maintenant));
+        ui.data_mut(|d| d.insert_temp(id, depuis));
+        let reste = depuis.map_or(0.0, |debut| ATTENTE - (maintenant - debut));
+        if reste > 0.0 {
+            ui.ctx()
+                .request_repaint_after(Duration::from_secs_f64(reste));
+        }
+        let visible = reponse.dragged() || (depuis.is_some() && reste <= 0.0);
+        let force = ui.ctx().animate_bool(id.with("trait"), visible);
+        if force > 0.0 {
+            let couleur = accent().gamma_multiply(force);
             ui.painter()
-                .vline(x, ecran.y_range(), Stroke::new(2.0, accent()));
+                .vline(x, ecran.y_range(), Stroke::new(2.0, couleur));
         }
     }
 }
@@ -1024,6 +1104,13 @@ fn noter_recherche(liste: &mut Vec<String>, texte: &str, suite: bool) {
     }
     liste.retain(|r| r.to_lowercase() != nouvelle);
     liste.insert(0, texte.to_string());
+    liste.truncate(20);
+}
+
+/// Retient un titre lancé depuis la recherche, une seule fois et en premier.
+fn noter_trouve(liste: &mut Vec<Morceau>, morceau: Morceau) {
+    liste.retain(|m| m.uri != morceau.uri);
+    liste.insert(0, morceau);
     liste.truncate(20);
 }
 
@@ -1107,8 +1194,7 @@ fn en_cours(ui: &mut egui::Ui, etat: &Etat, donnees: &Donnees, actions: &mut Act
     defilement::vertical(ui, "file", |ui, zone| {
         defilement::rangees(ui, zone, 52.0, etat.file.len(), |ui, visibles| {
             for morceau in &etat.file[visibles] {
-                let image = morceau.vignette.as_deref();
-                let reponse = ligne(ui, image, &morceau.titre, &morceau.artistes, false);
+                let reponse = ligne_morceau(ui, morceau, actions);
                 if reponse.clicked() && !morceau.uri.is_empty() {
                     actions.push(Action::Jouer(morceau.uri.clone()));
                 }
@@ -1139,12 +1225,12 @@ fn artistes_cliquables(
     let place = ui.available_width();
     let suite = largeur(ui, "…");
     // On range les noms ligne par ligne ; ceux qui ne tiennent pas deviennent « … ».
-    let mut rangees: Vec<Vec<(String, usize)>> = vec![Vec::new()];
+    let mut rangees: Vec<Vec<(&str, &str, usize)>> = vec![Vec::new()];
     let mut occupe = 0.0;
     for (i, artiste) in artistes.iter().enumerate() {
         let dernier = i + 1 == artistes.len();
-        let nom = format!("{}{}", artiste.nom, if dernier { "" } else { ", " });
-        let taille = largeur(ui, &nom);
+        let virgule = if dernier { "" } else { ", " };
+        let taille = largeur(ui, &format!("{}{virgule}", artiste.nom));
         let derniere_ligne = rangees.len() == lignes;
         let reserve = if derniere_ligne && !dernier {
             suite
@@ -1153,7 +1239,7 @@ fn artistes_cliquables(
         };
         if occupe > 0.0 && occupe + taille + reserve > place {
             if derniere_ligne {
-                rangees[lignes - 1].push(("…".into(), i));
+                rangees[lignes - 1].push(("…", "", i));
                 break;
             }
             rangees.push(Vec::new());
@@ -1161,29 +1247,110 @@ fn artistes_cliquables(
         }
         occupe += taille;
         if let Some(rangee) = rangees.last_mut() {
-            rangee.push((nom, i));
+            rangee.push((&artiste.nom, virgule, i));
         }
     }
     for rangee in rangees {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            for (nom, i) in rangee {
-                let nom = RichText::new(nom).font(police.clone()).color(DISCRET);
-                let nom = Label::new(nom).truncate();
-                let Some(cible) = Collection::artiste(&artistes[i]) else {
-                    ui.add(nom);
-                    continue;
-                };
-                let reponse = ui
-                    .add(nom.sense(Sense::click()))
-                    .on_hover_cursor(egui::CursorIcon::PointingHand);
-                if reponse.clicked() {
-                    actions.push(Action::Ouvrir(Page::Artiste(cible)));
-                }
-            }
-        });
+        let (zone, reponse) = ui.allocate_exact_size(vec2(place, 20.0), Sense::hover());
+        let mut x = zone.left();
+        for (nom, virgule, i) in rangee {
+            let ou = Rect::from_min_max(pos2(x, zone.top()), zone.max);
+            let id = reponse.id.with(i);
+            let artiste = &artistes[i];
+            x += nom_artiste(ui, id, ou, (nom, virgule), &police, artiste, actions).0;
+        }
     }
 }
+
+/// Le nom d'un artiste au début de `zone`, souligné au survol ; un clic mène à sa page.
+/// Renvoie sa largeur, et s'il a fallu le couper.
+fn nom_artiste(
+    ui: &egui::Ui,
+    id: egui::Id,
+    zone: Rect,
+    (nom, virgule): (&str, &str),
+    police: &FontId,
+    artiste: &Artiste,
+    actions: &mut Actions,
+) -> (f32, bool) {
+    let mut texte = egui::text::LayoutJob::simple_singleline(
+        format!("{nom}{virgule}"),
+        police.clone(),
+        Color32::PLACEHOLDER,
+    );
+    texte.wrap = egui::text::TextWrapping::truncate_at_width(zone.width());
+    let galerie = ui.painter().layout_job(texte);
+    let (largeur, coupe) = (galerie.size().x, galerie.elided);
+    let milieu = zone.center().y;
+    let haut = pos2(zone.left(), milieu - milieu_majuscules(ui, police));
+    let mut couleur = DISCRET;
+    if let Some(cible) = Collection::artiste(artiste) {
+        let place = Rect::from_min_size(haut, galerie.size());
+        let reponse = ui
+            .interact(place, id, Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        reponse.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, nom));
+        if reponse.hovered() || reponse.has_focus() {
+            couleur = TEXTE;
+            // Le nom seulement, pas la virgule.
+            let nom = ui
+                .painter()
+                .layout_no_wrap(nom.to_string(), police.clone(), couleur);
+            let fin = zone.left() + nom.size().x.min(largeur);
+            let y = milieu + police.size * 0.36 + 2.5;
+            ui.painter()
+                .hline(zone.left()..=fin, y, Stroke::new(1.0, couleur));
+        }
+        if reponse.clicked() {
+            actions.push(Action::Ouvrir(Page::Artiste(cible)));
+        }
+    }
+    ui.painter().galley(haut, galerie, couleur);
+    (largeur, coupe)
+}
+
+/// Les artistes sous le titre, là où `deux_lignes` écrit sa deuxième ligne.
+fn sous_titre_artistes(
+    ui: &egui::Ui,
+    id: egui::Id,
+    zone: Rect,
+    morceau: &Morceau,
+    actions: &mut Actions,
+) {
+    let police = FontId::proportional(12.0);
+    let mut reste =
+        Rect::from_center_size(zone.center() + vec2(0.0, 10.0), vec2(zone.width(), 18.0));
+    // Sans lien connu, le texte tout simple.
+    let secours = [Artiste {
+        nom: morceau.artistes.clone(),
+        uri: String::new(),
+    }];
+    let artistes = if morceau.liens_artistes.is_empty() {
+        &secours[..]
+    } else {
+        &morceau.liens_artistes[..]
+    };
+    for (i, artiste) in artistes.iter().enumerate() {
+        let virgule = if i + 1 == artistes.len() { "" } else { ", " };
+        let nom = (artiste.nom.as_str(), virgule);
+        let id = id.with(("artiste", i));
+        let (largeur, coupe) = nom_artiste(ui, id, reste, nom, &police, artiste, actions);
+        reste.min.x += largeur;
+        if coupe || reste.width() < 14.0 {
+            break;
+        }
+    }
+}
+
+/// Une ligne de la file d'attente, avec ses artistes cliquables.
+fn ligne_morceau(ui: &mut egui::Ui, morceau: &Morceau, actions: &mut Actions) -> egui::Response {
+    let reponse = ligne(ui, morceau.vignette.as_deref(), &morceau.titre, "", false);
+    let zone = reponse.rect;
+    let texte = Rect::from_min_max(zone.min + vec2(50.0, 0.0), zone.max - vec2(6.0, 0.0));
+    sous_titre_artistes(ui, reponse.id, texte, morceau, actions);
+    reponse
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Choix {
     Rien,
@@ -1411,6 +1578,8 @@ enum Icone {
     /// Trois points.
     Points,
     Loupe,
+    /// Une recherche déjà faite.
+    Horloge,
     PleinEcran,
     QuitterEcran,
     Plus,
@@ -1457,6 +1626,40 @@ fn bouton_reponse(
         .on_hover_text(aide)
 }
 
+/// Le tour d'un cœur : deux ronds, et deux droites jusqu'à une pointe un peu arrondie.
+fn contour_coeur() -> impl Iterator<Item = (f32, f32)> {
+    const PAS: usize = 18;
+    /// Centre et rayon du rond de droite, puis hauteur de la pointe.
+    const ROND: (f32, f32, f32) = (0.5, -0.32, 0.56);
+    const POINTE: f32 = 0.98;
+    let (cx, cy, rayon) = ROND;
+    // Du creux, en haut au milieu, jusqu'où la droite vers la pointe touche le rond.
+    let creux = -(std::f32::consts::PI - (cx / rayon).acos());
+    let vers_pointe = (POINTE - cy).atan2(-cx);
+    let touche = vers_pointe - (rayon / cx.hypot(POINTE - cy)).acos();
+    let mut droite: Vec<(f32, f32)> = (0..=PAS)
+        .map(|i| {
+            let angle = egui::lerp(creux..=touche, i as f32 / PAS as f32);
+            (cx + rayon * angle.cos(), cy + rayon * angle.sin())
+        })
+        .collect();
+    // La pointe : une petite courbe entre les deux droites.
+    let (x, y) = droite[PAS];
+    let (bx, by) = (x * 0.22, POINTE + (y - POINTE) * 0.22);
+    droite.extend((0..=3).map(|i| {
+        let t = i as f32 / 6.0;
+        let bord = (1.0 - t) * (1.0 - t) + t * t;
+        (bx * (1.0 - 2.0 * t), by * bord + POINTE * (1.0 - bord))
+    }));
+    // Le creux et le bout de la pointe sont au milieu : pas de double de l'autre côté.
+    let gauche: Vec<(f32, f32)> = droite[1..droite.len() - 1]
+        .iter()
+        .rev()
+        .map(|(x, y)| (-x, *y))
+        .collect();
+    droite.into_iter().chain(gauche)
+}
+
 /// Dessine une icône centrée sur `c` ; `r` est sa demi-hauteur.
 fn dessiner_icone(ui: &egui::Ui, icone: Icone, c: Pos2, r: f32, couleur: Color32) {
     let dessin = ui.painter();
@@ -1479,6 +1682,11 @@ fn dessiner_icone(ui: &egui::Ui, icone: Icone, c: Pos2, r: f32, couleur: Color32
         dessin.rect_filled(zone, CornerRadius::same(1), couleur);
     };
     match icone {
+        Icone::Horloge => {
+            dessin.circle_stroke(c, r, trait_);
+            dessin.line_segment([point(0.0, -0.55), c], trait_);
+            dessin.line_segment([c, point(0.45, 0.2)], trait_);
+        }
         Icone::Lecture => triangle(0.1, 0.0, 1.0, 1.0),
         Icone::Pause => {
             barre(-0.5, 0.55);
@@ -1527,28 +1735,23 @@ fn dessiner_icone(ui: &egui::Ui, icone: Icone, c: Pos2, r: f32, couleur: Color32
             }
         }
         Icone::Coeur(plein) => {
-            // Courbe en cœur, dessinée en partant du creux du haut.
-            let contour: Vec<Pos2> = (0..40)
-                .map(|i| {
-                    let t = i as f32 / 40.0 * std::f32::consts::TAU;
-                    let y = 13.0 * t.cos()
-                        - 5.0 * (2.0 * t).cos()
-                        - 2.0 * (3.0 * t).cos()
-                        - (4.0 * t).cos();
-                    point(16.0 * t.sin().powi(3) / 15.0, -(y + 2.0) / 15.0)
-                })
-                .collect();
+            let contour: Vec<Pos2> = contour_coeur().map(|(x, y)| point(x, y)).collect();
             if plein {
-                dessin.add(Shape::convex_polygon(contour, couleur, Stroke::NONE));
+                // Un cœur n'est pas convexe : on le remplit en éventail depuis son milieu.
+                let mut forme = egui::Mesh::default();
+                forme.colored_vertex(point(0.0, 0.1), couleur);
+                for p in &contour {
+                    forme.colored_vertex(*p, couleur);
+                }
+                let nombre = contour.len() as u32;
+                for i in 0..nombre {
+                    forme.add_triangle(0, i + 1, (i + 1) % nombre + 1);
+                }
+                dessin.add(forme);
+                // Ce trait fin adoucit le bord, que l'éventail laisse en escalier.
+                dessin.add(Shape::closed_line(contour, Stroke::new(1.0, couleur)));
             } else {
-                // Sans les points du creux et de la pointe : trop aigus, ils feraient des pics.
-                let doux = contour
-                    .into_iter()
-                    .enumerate()
-                    .filter(|(i, _)| !matches!(i, 0 | 1 | 20 | 39))
-                    .map(|(_, p)| p)
-                    .collect();
-                dessin.add(Shape::closed_line(doux, trait_));
+                dessin.add(Shape::closed_line(contour, trait_));
             }
         }
         Icone::Accueil => {
@@ -1837,6 +2040,9 @@ fn main() -> eframe::Result {
     // Gardé jusqu'à la fin de `main` : sa disparition arrête Soloist.
     let moteur = (!demo).then(Moteur::demarrer);
     let soloist = moteur.as_ref().map(|m| m.chemin().unwrap_or_default());
+    if let Some(chemin) = &soloist {
+        double::demarrer(chemin.clone());
+    }
     let memoire = moteur::suivre_memoire(soloist.clone());
     let icone = eframe::icon_data::from_png_bytes(include_bytes!("../assets/ondine.png"));
 
@@ -1864,6 +2070,149 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reconnait_les_titres_aimes() {
+        let etat = |uri: &str, contexte: &str| {
+            let mut etat = Etat::demo();
+            etat.contexte = contexte.into();
+            etat.morceau = Some(Morceau {
+                uri: uri.into(),
+                ..Morceau::default()
+            });
+            etat
+        };
+        let lances = AimesLances {
+            uris: HashSet::from(["a".to_string()]),
+            contexte_avant: "spotify:playlist:avant".into(),
+        };
+        let vus = |uri, contexte| aimes_en_cours(&etat(uri, contexte), Some(&lances));
+        assert!(vus("a", "") && vus("a", "spotify:playlist:avant"));
+        // La suite automatique, ou une autre playlist lancée depuis le téléphone.
+        assert!(!vus("b", "") && !vus("a", "spotify:playlist:autre"));
+        // Lancés depuis l'appli Spotify.
+        assert!(aimes_en_cours(
+            &etat("b", "spotify:user:x:collection"),
+            None
+        ));
+        assert!(!aimes_en_cours(&etat("a", ""), None));
+        assert!(!aimes_en_cours(&Etat::default(), Some(&lances)));
+    }
+
+    #[test]
+    fn le_trait_des_colonnes_attend_une_seconde() {
+        let ctx = egui::Context::default();
+        let ecran = Rect::from_min_size(Pos2::ZERO, vec2(1240.0, 700.0));
+        // Une image à ce moment-là, la souris ici : le trait est-il dessiné ?
+        let image = |temps: f64, x: f32| {
+            let entree = egui::RawInput {
+                screen_rect: Some(ecran),
+                time: Some(temps),
+                events: vec![egui::Event::PointerMoved(pos2(x, 300.0))],
+                ..egui::RawInput::default()
+            };
+            let mut sortie = ctx.run_ui(entree, |ui| poignees_colonnes(ui, ecran, 246.0, 940.0));
+            sortie.textures_delta.clear();
+            sortie
+                .shapes
+                .iter()
+                .any(|s| matches!(s.shape, Shape::LineSegment { .. }))
+        };
+        for temps in [0.0, 0.1, 0.5, 1.0] {
+            assert!(!image(temps, 246.0), "trop tôt : {temps}");
+        }
+        image(1.2, 246.0);
+        assert!(image(1.4, 246.0));
+        // La souris part : il s'efface, et il faut de nouveau attendre.
+        for temps in [1.5, 1.7, 1.9] {
+            image(temps, 600.0);
+        }
+        assert!(!image(2.0, 246.0) && !image(2.5, 246.0));
+    }
+
+    #[test]
+    fn artistes_soulignes_au_survol() {
+        let ctx = egui::Context::default();
+        let lien = |nom: &str| Artiste {
+            nom: nom.into(),
+            uri: format!("spotify:artist:{nom}"),
+        };
+        let morceau = Morceau {
+            artistes: "Premier, Second".into(),
+            liens_artistes: vec![lien("Premier"), lien("Second")],
+            ..Morceau::default()
+        };
+        let zone = Rect::from_min_size(pos2(50.0, 50.0), vec2(200.0, 52.0));
+        let mut temps = 0.0;
+        // Une image avec ces gestes : le trait dessiné, et la page demandée.
+        let mut image = |events: Vec<egui::Event>| {
+            temps += 0.1;
+            let entree = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0))),
+                time: Some(temps),
+                events,
+                ..egui::RawInput::default()
+            };
+            let mut actions = Vec::new();
+            let mut sortie = ctx.run_ui(entree, |ui| {
+                sous_titre_artistes(ui, egui::Id::unique("essai"), zone, &morceau, &mut actions);
+            });
+            sortie.textures_delta.clear();
+            let trait_ = sortie.shapes.iter().find_map(|s| match s.shape {
+                Shape::LineSegment { points, .. } => Some((points[0].x, points[1].x)),
+                _ => None,
+            });
+            let page = actions.into_iter().find_map(|a| match a {
+                Action::Ouvrir(page) => Some(page.nom().to_string()),
+                _ => None,
+            });
+            (trait_, page)
+        };
+        let aller = |x: f32| vec![egui::Event::PointerMoved(pos2(x, zone.center().y + 10.0))];
+        let clic = |pressed, x: f32| {
+            vec![egui::Event::PointerButton {
+                pos: pos2(x, zone.center().y + 10.0),
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }]
+        };
+        assert_eq!(image(aller(300.0)).0, None);
+        image(aller(55.0));
+        let (debut, fin) = image(aller(55.0)).0.expect("le premier est souligné");
+        assert_eq!(debut, 50.0);
+        // Le second commence après la virgule, et a son propre trait.
+        let x = fin + 12.0;
+        image(aller(x));
+        let second = image(aller(x)).0.expect("le second est souligné");
+        assert!(second.0 > fin);
+        image(clic(true, x));
+        assert_eq!(image(clic(false, x)).1.as_deref(), Some("Second"));
+        // Ailleurs : plus de trait.
+        image(aller(300.0));
+        assert_eq!(image(aller(300.0)).0, None);
+    }
+
+    #[test]
+    fn titres_trouves() {
+        let mut liste = Vec::new();
+        for n in (0..25).chain([20]) {
+            let uri = format!("spotify:track:{n}");
+            noter_trouve(
+                &mut liste,
+                Morceau {
+                    uri,
+                    ..Morceau::default()
+                },
+            );
+        }
+        let debut: Vec<&str> = liste.iter().take(3).map(|m| m.uri.as_str()).collect();
+        assert_eq!(
+            debut,
+            ["spotify:track:20", "spotify:track:24", "spotify:track:23"]
+        );
+        assert_eq!(liste.len(), 20);
+    }
 
     #[test]
     fn historique_de_recherche() {

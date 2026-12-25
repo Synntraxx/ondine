@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32};
 use serde::{Deserialize, Serialize};
 
 use super::*;
+use crate::double;
 use crate::ondes::{Forme, Place};
 
 /// Les entrées du menu de gauche : (clé, nom).
@@ -52,6 +53,8 @@ pub struct Reglages {
     pub couleur: [u8; 3],
     /// La progression, le volume et le spectre prennent la couleur de la pochette.
     pub couleur_pochette: bool,
+    /// Les boutons, les cœurs et le logo aussi.
+    pub boutons_pochette: bool,
     pub police: String,
     pub logo: bool,
     pub leger: bool,
@@ -72,8 +75,16 @@ pub struct Reglages {
     pub garder_recherches: bool,
     /// Largeur des colonnes de gauche et de droite.
     pub largeurs: [f32; 2],
+    /// Deuxième appareil où sort la musique ; vide si on n'en veut pas.
+    pub sortie2: String,
+    pub sortie2_nom: String,
+    /// En pour cent.
+    pub sortie2_volume: f32,
+    /// En millièmes de seconde.
+    pub sortie2_retard: f32,
 }
 
+const RETARD_MAX: f32 = 500.0;
 const LARGEURS: [f32; 2] = [246.0, 300.0];
 const LIMITES: [std::ops::RangeInclusive<f32>; 2] = [200.0..=400.0, 240.0..=460.0];
 /// Place toujours laissée à la page du milieu.
@@ -85,6 +96,7 @@ impl Default for Reglages {
         Self {
             couleur: COULEURS[0].1,
             couleur_pochette: true,
+            boutons_pochette: true,
             police: POLICES[0].0.into(),
             logo: true,
             leger: false,
@@ -101,6 +113,10 @@ impl Default for Reglages {
             images: true,
             garder_recherches: true,
             largeurs: LARGEURS,
+            sortie2: String::new(),
+            sortie2_nom: String::new(),
+            sortie2_volume: 100.0,
+            sortie2_retard: 0.0,
         }
     }
 }
@@ -108,14 +124,31 @@ impl Default for Reglages {
 static ACTUELS: RwLock<Option<Arc<Reglages>>> = RwLock::new(None);
 // Lus à chaque image, partout : plus simples et plus rapides que le verrou.
 static COULEUR: AtomicU32 = AtomicU32::new(0x0034_D38C);
+/// Celle qu'on voit en ce moment : la principale, ou celle de la pochette.
+static AFFICHEE: AtomicU32 = AtomicU32::new(0x0034_D38C);
 static LEGER: AtomicBool = AtomicBool::new(false);
 static BORDURES: AtomicBool = AtomicBool::new(true);
 /// Des changements attendent d'être écrits sur le disque.
 static A_ECRIRE: AtomicBool = AtomicBool::new(false);
 
-/// Couleur principale de l'appli.
+/// Couleur des boutons, des cœurs et de ce qui est choisi.
 pub fn accent() -> Color32 {
-    let [_, r, v, b] = COULEUR.load(Ordering::Relaxed).to_be_bytes();
+    lire_couleur(&AFFICHEE)
+}
+
+/// Couleur choisie dans les réglages.
+pub fn principale() -> Color32 {
+    lire_couleur(&COULEUR)
+}
+
+/// Change la couleur affichée, à chaque image : elle suit la pochette en douceur.
+pub fn teinter(couleur: Color32) {
+    let [r, v, b, _] = couleur.to_array();
+    AFFICHEE.store(u32::from_be_bytes([0, r, v, b]), Ordering::Relaxed);
+}
+
+fn lire_couleur(ou: &AtomicU32) -> Color32 {
+    let [_, r, v, b] = ou.load(Ordering::Relaxed).to_be_bytes();
     Color32::from_rgb(r, v, b)
 }
 
@@ -156,12 +189,17 @@ pub fn charger() {
     for (largeur, limites) in reglages.largeurs.iter_mut().zip(LIMITES) {
         *largeur = largeur.clamp(*limites.start(), *limites.end());
     }
+    reglages.sortie2_volume = reglages.sortie2_volume.clamp(0.0, 100.0);
+    reglages.sortie2_retard = reglages.sortie2_retard.clamp(0.0, RETARD_MAX);
     retenir(reglages);
 }
 
 fn retenir(reglages: Reglages) {
     let [r, v, b] = reglages.couleur;
-    COULEUR.store(u32::from_be_bytes([0, r, v, b]), Ordering::Relaxed);
+    let nouvelle = u32::from_be_bytes([0, r, v, b]);
+    if COULEUR.swap(nouvelle, Ordering::Relaxed) != nouvelle {
+        AFFICHEE.store(nouvelle, Ordering::Relaxed);
+    }
     LEGER.store(reglages.leger, Ordering::Relaxed);
     BORDURES.store(reglages.bordures, Ordering::Relaxed);
     *ACTUELS.write().unwrap() = Some(Arc::new(reglages));
@@ -226,6 +264,12 @@ pub fn page(ui: &mut egui::Ui, recherches: &[String], actions: &mut Actions) {
                 "Progression, volume et spectre prennent la couleur du morceau.",
                 &mut r.couleur_pochette,
             );
+            option(
+                ui,
+                "Accorder les boutons à la pochette",
+                "J'aime, lecture, logo… Sans ça, ils gardent la couleur choisie au-dessus.",
+                &mut r.boutons_pochette,
+            );
 
             section(ui, "Police");
             ui.horizontal_wrapped(|ui| {
@@ -262,9 +306,12 @@ pub fn page(ui: &mut egui::Ui, recherches: &[String], actions: &mut Actions) {
             option(
                 ui,
                 "Mini spectre des playlists",
-                "À côté de la playlist que tu écoutes, à gauche.",
+                "À gauche, à côté de la playlist ou des titres aimés que tu écoutes.",
                 &mut r.mini_spectre,
             );
+
+            section(ui, "Double sortie");
+            double_sortie(ui, &mut r);
 
             section(ui, "Affichage");
             option(
@@ -307,14 +354,7 @@ pub fn page(ui: &mut egui::Ui, recherches: &[String], actions: &mut Actions) {
             section(ui, "Taille des colonnes");
             aide(ui, "Tu peux aussi tirer les traits entre les colonnes. Un double-clic remet la taille.");
             for (i, nom) in ["Gauche", "Droite"].into_iter().enumerate() {
-                ui.horizontal(|ui| {
-                    let (place, _) = ui.allocate_exact_size(vec2(60.0, 24.0), Sense::hover());
-                    let police = FontId::proportional(14.0);
-                    ecrire(ui, place.left_center(), Align::Min, nom, police, TEXTE);
-                    ui.spacing_mut().slider_width = 260.0;
-                    let plage = LIMITES[i].clone();
-                    curseur(ui, &mut r.largeurs[i], plage, true, accent());
-                });
+                ligne_curseur(ui, nom, &mut r.largeurs[i], LIMITES[i].clone(), "");
             }
 
             section(ui, "Menu de gauche");
@@ -365,6 +405,98 @@ fn aide(ui: &mut egui::Ui, texte: &str) {
     ui.add_space(2.0);
 }
 
+/// Un nom, un curseur, et sa valeur. Le curseur rétrécit avec la fenêtre.
+fn ligne_curseur(
+    ui: &mut egui::Ui,
+    nom: &str,
+    valeur: &mut f32,
+    plage: std::ops::RangeInclusive<f32>,
+    unite: &str,
+) {
+    ui.horizontal(|ui| {
+        let (place, _) = ui.allocate_exact_size(vec2(66.0, 24.0), Sense::hover());
+        let police = FontId::proportional(14.0);
+        ecrire(
+            ui,
+            place.left_center(),
+            Align::Min,
+            nom,
+            police.clone(),
+            TEXTE,
+        );
+        ui.spacing_mut().slider_width = (ui.available_width() - 70.0).clamp(80.0, 260.0);
+        curseur(ui, valeur, plage, true, accent());
+        if !unite.is_empty() {
+            let (place, _) = ui.allocate_exact_size(vec2(54.0, 24.0), Sense::hover());
+            let texte = format!("{valeur:.0} {unite}");
+            ecrire(ui, place.left_center(), Align::Min, &texte, police, DISCRET);
+        }
+    });
+}
+
+/// Choix du deuxième appareil, de son volume et de son décalage.
+fn double_sortie(ui: &mut egui::Ui, r: &mut Reglages) {
+    let ctx = ui.ctx().clone();
+    let appareils = double::appareils(move || ctx.request_repaint());
+    // Un appareil qu'on vient de brancher doit apparaître tout seul.
+    ui.ctx().request_repaint_after(Duration::from_secs(3));
+    aide(
+        ui,
+        "La musique sort sur la sortie de Windows, et aussi sur l'appareil choisi ici.",
+    );
+    if let Some(principal) = appareils.iter().find(|a| a.principal) {
+        aide(ui, &format!("Sortie de Windows : {}", principal.nom));
+    }
+    if ligne_appareil(ui, "Aucune", r.sortie2.is_empty()) {
+        r.sortie2.clear();
+        r.sortie2_nom.clear();
+    }
+    for appareil in appareils.iter().filter(|a| !a.principal) {
+        if ligne_appareil(ui, &appareil.nom, r.sortie2 == appareil.id) {
+            r.sortie2 = appareil.id.clone();
+            r.sortie2_nom = appareil.nom.clone();
+        }
+    }
+    if r.sortie2.is_empty() {
+        return;
+    }
+    if !appareils.is_empty() && !appareils.iter().any(|a| a.id == r.sortie2) {
+        // Débranché : il reprendra tout seul à son retour.
+        ligne_appareil(ui, &format!("{} (débranché)", r.sortie2_nom), true);
+    } else if let Some(probleme) = double::probleme() {
+        ui.label(RichText::new(format!("Ça ne joue pas : {probleme}.")).color(accent()));
+    }
+    ui.add_space(4.0);
+    ligne_curseur(ui, "Volume", &mut r.sortie2_volume, 0.0..=100.0, "%");
+    ligne_curseur(ui, "Retard", &mut r.sortie2_retard, 0.0..=RETARD_MAX, "ms");
+    aide(
+        ui,
+        "Un écho entre les deux ? Mets l'appareil Bluetooth en sortie de Windows, puis monte le retard jusqu'à ce que l'écho disparaisse.",
+    );
+}
+
+/// Un appareil, avec un rond plein s'il est choisi.
+fn ligne_appareil(ui: &mut egui::Ui, nom: &str, choisi: bool) -> bool {
+    let taille = vec2(ui.available_width().min(560.0), 38.0);
+    let (zone, reponse) = ui.allocate_exact_size(taille, Sense::click());
+    let reponse = reponse.on_hover_cursor(egui::CursorIcon::PointingHand);
+    reponse.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, choisi, nom));
+    if choisi || reponse.hovered() || reponse.has_focus() {
+        ui.painter().rect_filled(zone, ARRONDI_BOUTON, SURVOL);
+    }
+    let rond = pos2(zone.left() + 20.0, zone.center().y);
+    let couleur = if choisi { accent() } else { DISCRET };
+    ui.painter()
+        .circle_stroke(rond, 7.5, Stroke::new(1.7, couleur));
+    if choisi {
+        ui.painter().circle_filled(rond, 4.0, couleur);
+    }
+    // La ligne du haut de `deux_lignes`, descendue au milieu : elle sait couper un nom trop long.
+    let texte = Rect::from_min_max(zone.min + vec2(40.0, 0.0), zone.max - vec2(12.0, 0.0));
+    deux_lignes(ui, texte.translate(vec2(0.0, 9.0)), nom, "", TEXTE);
+    reponse.clicked()
+}
+
 /// Des boutons dont un seul est choisi.
 fn choix<T: Copy + PartialEq>(ui: &mut egui::Ui, valeur: &mut T, possibles: &[(T, &str)]) {
     ui.horizontal_wrapped(|ui| {
@@ -384,6 +516,15 @@ fn historique(ui: &mut egui::Ui, recherches: &[String], actions: &mut Actions) {
         aide(ui, "Aucune recherche pour l'instant.");
         return;
     }
+    lignes_recherches(ui, recherches, actions);
+    ui.add_space(6.0);
+    if pages::bouton_texte(ui, "Effacer l'historique", false) {
+        actions.push(Action::OublierRecherches);
+    }
+}
+
+/// Une ligne par recherche.
+fn lignes_recherches(ui: &mut egui::Ui, recherches: &[String], actions: &mut Actions) {
     ui.spacing_mut().item_spacing.y = 4.0;
     for texte in recherches {
         let taille = vec2(ui.available_width().min(360.0), 36.0);
@@ -414,14 +555,10 @@ fn historique(ui: &mut egui::Ui, recherches: &[String], actions: &mut Actions) {
             actions.push(Action::Rechercher(texte.clone()));
         }
     }
-    ui.add_space(6.0);
-    if pages::bouton_texte(ui, "Effacer l'historique", false) {
-        actions.push(Action::OublierRecherches);
-    }
 }
 
 fn couleurs(ui: &mut egui::Ui, r: &mut Reglages) {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
         for (nom, valeur) in COULEURS {
             let (zone, reponse) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
@@ -447,15 +584,26 @@ fn couleurs(ui: &mut egui::Ui, r: &mut Reglages) {
 
 /// Une option avec son interrupteur. Toute la ligne est cliquable.
 fn option(ui: &mut egui::Ui, nom: &str, aide: &str, valeur: &mut bool) {
-    let taille = vec2(ui.available_width().min(560.0), 52.0);
+    let largeur = ui.available_width().min(560.0);
+    // Dans une petite fenêtre, l'explication passe sur deux lignes.
+    let petite = FontId::proportional(12.0);
+    let explication = ui.painter().layout(
+        aide.to_string(),
+        petite.clone(),
+        DISCRET,
+        (largeur - 64.0).max(80.0),
+    );
+    let taille = vec2(largeur, 36.0 + explication.size().y);
     let (zone, reponse) = ui.allocate_exact_size(taille, Sense::click());
     let reponse = reponse.on_hover_cursor(egui::CursorIcon::PointingHand);
     reponse.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, true, *valeur, nom));
     if reponse.clicked() {
         *valeur = !*valeur;
     }
-    let textes = zone.with_max_x(zone.right() - 60.0);
-    deux_lignes(ui, textes, nom, aide, TEXTE);
+    let haut = zone.left_top() + vec2(0.0, 17.0);
+    ecrire(ui, haut, Align::Min, nom, titre(14.0), TEXTE);
+    let sous = haut + vec2(0.0, 19.0 - milieu_majuscules(ui, &petite));
+    ui.painter().galley(sous, explication, DISCRET);
     let part = ui.ctx().animate_bool(reponse.id, *valeur);
     let rail = Rect::from_center_size(pos2(zone.right() - 22.0, zone.center().y), vec2(42.0, 24.0));
     let fond = RAIL.lerp_to_gamma(accent(), part);

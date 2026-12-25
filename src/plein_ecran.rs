@@ -85,9 +85,8 @@ impl Ondine {
                 if bas_ligne > textes.bottom() - cote * 0.28 {
                     break;
                 }
-                let image = prochain.vignette.as_deref();
-                let (haut, bas) = (&prochain.titre, &prochain.artistes);
-                if ligne(&mut droite, image, haut, bas, false).clicked() && !prochain.uri.is_empty()
+                if ligne_morceau(&mut droite, prochain, actions).clicked()
+                    && !prochain.uri.is_empty()
                 {
                     actions.push(Action::Jouer(prochain.uri.clone()));
                 }

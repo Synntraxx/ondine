@@ -16,11 +16,13 @@ pub enum Tri {
     Artiste,
     Album,
     Duree,
+    Ajout,
 }
 
-pub const TRIS: [(Tri, &str); 6] = [
+pub const TRIS: [(Tri, &str); 7] = [
     (Tri::Origine, "Ordre normal"),
     (Tri::Inverse, "Ordre inversé"),
+    (Tri::Ajout, "Ajout récent"),
     (Tri::Titre, "Titre"),
     (Tri::Artiste, "Artiste"),
     (Tri::Album, "Album"),
@@ -114,6 +116,8 @@ impl Selection {
             Tri::Artiste => indices.sort_by_cached_key(|i| simplifier(&morceaux[*i].artistes)),
             Tri::Album => indices.sort_by_cached_key(|i| simplifier(&morceaux[*i].album)),
             Tri::Duree => indices.sort_by_key(|i| morceaux[*i].duree_ms),
+            // Écrites « année-mois-jour », les dates se rangent comme du texte.
+            Tri::Ajout => indices.sort_by(|a, b| morceaux[*b].ajoute.cmp(&morceaux[*a].ajoute)),
         }
         indices
     }
