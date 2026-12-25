@@ -97,7 +97,7 @@ impl Ondine {
             let cache = reglages::actuels().spectre_place == ondes::Place::Cache;
             if hauteur > 16.0 && !cache {
                 let spectre = textes.with_min_y(textes.bottom() - hauteur);
-                self.dessiner_spectre(ui, spectre, false);
+                self.dessiner_spectre(ui, spectre, None);
             }
         } else {
             ui.painter().text(

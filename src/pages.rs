@@ -1553,13 +1553,26 @@ fn rangee(
         .hline(zone.x_range(), zone.bottom(), Stroke::new(1.0, filet()));
 
     let milieu = zone.center().y;
-    ui.painter().text(
-        pos2(zone.left() + 12.0, milieu),
-        Align2::CENTER_CENTER,
-        numero + 1,
-        FontId::proportional(13.0),
-        if en_cours { accent() } else { DISCRET },
-    );
+    let place = pos2(zone.left() + 12.0, milieu);
+    if en_cours && reglages::actuels().mini_spectre {
+        // Le titre qu'on écoute : ses petites barres remplacent son numéro.
+        let barres = Rect::from_center_size(place, Vec2::splat(16.0));
+        let niveaux = ondes::actuels();
+        ondes::mini(
+            ui,
+            barres,
+            (!reglages::leger()).then_some(&niveaux),
+            accent(),
+        );
+    } else {
+        ui.painter().text(
+            place,
+            Align2::CENTER_CENTER,
+            numero + 1,
+            FontId::proportional(13.0),
+            if en_cours { accent() } else { DISCRET },
+        );
+    }
     let pochette = Rect::from_center_size(pos2(zone.left() + 55.0, milieu), Vec2::splat(42.0));
     peindre_pochette(ui, image, pochette, 7);
 

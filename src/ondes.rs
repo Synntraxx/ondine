@@ -33,16 +33,43 @@ fn niveau(niveaux: &Niveaux, part: f32) -> f32 {
     egui::lerp(niveaux[i]..=niveaux[i + 1], t * t * (3.0 - 2.0 * t))
 }
 
-/// `entier` : grand et discret, derrière les boutons du lecteur.
+thread_local! {
+    /// Les hauteurs de l'image en cours, pour les lignes de titres.
+    static ACTUELS: std::cell::Cell<Niveaux> = const { std::cell::Cell::new([0.0; BANDES]) };
+}
+
+pub fn retenir(niveaux: &Niveaux) {
+    ACTUELS.set(*niveaux);
+}
+
+pub fn actuels() -> Niveaux {
+    ACTUELS.get()
+}
+
+/// De combien le bas remonte à cette distance du bord, pour rester dans un coin rond.
+fn remontee(distance: f32, rayon: f32) -> f32 {
+    let manque = (rayon - distance).clamp(0.0, rayon);
+    rayon - (rayon * rayon - manque * manque).sqrt()
+}
+
+/// `entier` : grand et discret, derrière les boutons du lecteur. Sa valeur est l'arrondi
+/// des coins du bas, que le dessin ne dépasse pas.
 pub fn peindre(
     ui: &egui::Ui,
     zone: Rect,
     niveaux: &Niveaux,
     forme: Forme,
     couleur: Color32,
-    entier: bool,
+    entier: Option<f32>,
 ) {
     let dessin = ui.painter();
+    let rayon = entier.unwrap_or(0.0);
+    let entier = entier.is_some();
+    // Le point le plus bas permis à cet endroit.
+    let sol = |x: f32| {
+        let distance = (x - zone.left()).min(zone.right() - x).max(0.0);
+        zone.bottom() - remontee(distance, rayon)
+    };
     let couleur = if entier {
         couleur.gamma_multiply(0.32)
     } else {
@@ -59,31 +86,37 @@ pub fn peindre(
             let nombre = nombre.max(2);
             let pas = zone.width() / nombre as f32;
             let largeur = pas * 0.65;
+            // Autant de vide à gauche qu'à droite, d'un bord à l'autre du lecteur.
+            let marge = if entier { (pas - largeur) / 2.0 } else { 0.0 };
             for i in 0..nombre {
                 let n = niveau(niveaux, i as f32 / (nombre - 1) as f32);
                 let hauteur = (n * zone.height()).max(largeur);
-                let bas = if forme == Forme::Miroir {
-                    zone.center().y + hauteur / 2.0
+                let gauche = zone.left() + marge + i as f32 * pas;
+                let barre = if forme == Forme::Miroir {
+                    let coin = pos2(gauche, zone.center().y - hauteur / 2.0);
+                    Rect::from_min_size(coin, vec2(largeur, hauteur))
                 } else {
-                    zone.bottom()
+                    let bas = sol(gauche).min(sol(gauche + largeur));
+                    let haut = (zone.bottom() - hauteur).min(bas - largeur);
+                    Rect::from_min_max(pos2(gauche, haut), pos2(gauche + largeur, bas))
                 };
-                let coin = pos2(zone.left() + i as f32 * pas, bas - hauteur);
-                let barre = Rect::from_min_size(coin, vec2(largeur, hauteur));
                 // Arrondie en haut comme en bas.
                 dessin.rect_filled(barre, largeur / 2.0, teinte(n));
             }
         }
         Forme::Vague => {
-            let nombre = ((zone.width() / 4.0) as usize).max(8);
+            // Assez de points pour bien suivre l'arrondi des coins.
+            let nombre = ((zone.width() / 2.0) as usize).max(8);
             let mut surface = egui::Mesh::default();
             let mut crete = Vec::with_capacity(nombre + 1);
             for i in 0..=nombre {
                 let part = i as f32 / nombre as f32;
                 let n = niveau(niveaux, part);
                 let x = zone.left() + part * zone.width();
-                let sommet = pos2(x, zone.bottom() - 1.0 - n * (zone.height() - 2.0));
+                let haut = zone.bottom() - 1.0 - n * (zone.height() - 2.0);
+                let sommet = pos2(x, haut.min(sol(x)));
                 surface.colored_vertex(sommet, couleur.gamma_multiply(0.6));
-                surface.colored_vertex(pos2(x, zone.bottom()), couleur.gamma_multiply(0.08));
+                surface.colored_vertex(pos2(x, sol(x)), couleur.gamma_multiply(0.08));
                 crete.push(sommet);
                 if i > 0 {
                     let j = 2 * i as u32;
@@ -97,13 +130,15 @@ pub fn peindre(
         Forme::Points => {
             let pas = if entier { 11.0 } else { zone.width() / 16.0 };
             let colonnes = ((zone.width() / pas) as usize).max(2);
+            // Les colonnes se répartissent sur toute la largeur.
+            let ecart = zone.width() / colonnes as f32;
             let lignes = ((zone.height() / pas) as usize).max(1);
             for i in 0..colonnes {
                 let n = niveau(niveaux, i as f32 / (colonnes - 1) as f32);
                 let allumes = ((n * lignes as f32).round() as usize).clamp(1, lignes);
                 for j in 0..allumes {
                     let centre = pos2(
-                        zone.left() + (i as f32 + 0.5) * pas,
+                        zone.left() + (i as f32 + 0.5) * ecart,
                         zone.bottom() - (j as f32 + 0.5) * pas,
                     );
                     let part = (j + 1) as f32 / lignes as f32;
@@ -138,6 +173,15 @@ pub fn mini(ui: &egui::Ui, zone: Rect, niveaux: Option<&Niveaux>, couleur: Color
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn le_spectre_suit_les_coins() {
+        assert_eq!(remontee(0.0, 8.0), 8.0);
+        assert_eq!(remontee(8.0, 8.0), 0.0);
+        assert_eq!(remontee(50.0, 8.0), 0.0);
+        assert_eq!(remontee(0.0, 0.0), 0.0);
+        assert!(remontee(2.0, 8.0) > remontee(4.0, 8.0));
+    }
 
     #[test]
     fn niveaux_intermediaires() {

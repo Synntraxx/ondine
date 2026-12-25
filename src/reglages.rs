@@ -58,6 +58,9 @@ pub enum StyleFond {
     Uni,
 }
 
+/// L'arrondi que Windows 11 donne aux coins des fenêtres.
+pub const COIN_WINDOWS: u8 = 8;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum StyleLecteur {
     /// Collé en bas, la progression sur toute la largeur.
@@ -93,7 +96,7 @@ impl StyleLecteur {
     }
 
     pub fn arrondi(self) -> u8 {
-        if self.flottant() { 18 } else { 0 }
+        if self.flottant() { COIN_WINDOWS } else { 0 }
     }
 
     /// Le lecteur lui-même, dans la place qui lui est réservée.
@@ -613,8 +616,8 @@ fn reglages_colonnes(ui: &mut egui::Ui, r: &mut Reglages) {
         ordre(ui, &mut r.menu, &MENU_GAUCHE, &mut r.menu_cache);
         option(
             ui,
-            "Mini spectre des playlists",
-            "À côté de la playlist ou des titres aimés que tu écoutes.",
+            "Mini spectre",
+            "À côté de la playlist que tu écoutes, et à la place du numéro du titre en cours.",
             &mut r.mini_spectre,
         );
     });
@@ -779,7 +782,7 @@ fn apercu_lecteur(ui: &egui::Ui, zone: Rect, style: StyleLecteur) {
     };
     let (barre, arrondi) = if style.flottant() {
         let bas = zone.shrink(8.0);
-        (bas.with_min_y(bas.bottom() - haut), CornerRadius::same(7))
+        (bas.with_min_y(bas.bottom() - haut), CornerRadius::same(4))
     } else {
         let bas = zone.with_min_y(zone.bottom() - haut);
         let coins = CornerRadius {

@@ -258,10 +258,11 @@ impl Ondine {
         let tout = style.cadre(ui.max_rect());
         let place_spectre = r.spectre_place;
         if place_spectre == ondes::Place::Entier {
-            // Derrière tout le reste, sans toucher les coins ronds.
-            let cote = if style.flottant() { 16.0 } else { 0.0 };
-            let place = tout.with_min_y(tout.top() + 8.0).shrink2(vec2(cote, 0.0));
-            self.dessiner_spectre(ui, place, true);
+            // Derrière tout le reste, d'un bord à l'autre ; le trait du tour reste visible.
+            let bord = if style.flottant() { 1.0 } else { 0.0 };
+            let place = tout.shrink(bord).with_min_y(tout.top() + 8.0);
+            let rayon = (f32::from(style.arrondi()) - bord).max(0.0);
+            self.dessiner_spectre(ui, place, Some(rayon));
         }
         let position = self.position(etat);
         // De la place en haut pour la ligne de progression, sauf si elle est au milieu.
@@ -295,7 +296,12 @@ impl Ondine {
             let id = egui::Id::unique("morceau en cours");
             let reponse = ui.interact(gauche, id, Sense::click());
             menus::morceau(&reponse, morceau, None, donnees, actions);
-            peindre_pochette(ui, morceau.vignette.as_deref(), image, 8);
+            peindre_pochette(
+                ui,
+                morceau.vignette.as_deref(),
+                image,
+                reglages::COIN_WINDOWS,
+            );
             let texte = Rect::from_min_max(
                 pos2(image.right() + 14.0, gauche.top()),
                 gauche.max - vec2(44.0, 0.0),
@@ -362,7 +368,7 @@ impl Ondine {
         let largeur = reglages.available_width().min(96.0);
         if largeur > 30.0 && place_spectre == ondes::Place::Petit && !reglages::leger() {
             let (zone, _) = reglages.allocate_exact_size(vec2(largeur, 30.0), Sense::hover());
-            self.dessiner_spectre(ui, zone, false);
+            self.dessiner_spectre(ui, zone, None);
         }
     }
 
@@ -492,7 +498,7 @@ impl Ondine {
         position
     }
 
-    fn dessiner_spectre(&self, ui: &egui::Ui, zone: Rect, entier: bool) {
+    fn dessiner_spectre(&self, ui: &egui::Ui, zone: Rect, entier: Option<f32>) {
         if !reglages::leger() {
             let forme = reglages::actuels().spectre_forme;
             ondes::peindre(ui, zone, &self.niveaux, forme, self.fond.couleur(), entier);
@@ -508,6 +514,7 @@ impl Ondine {
         let (temps, dt) = ui.input(|i| (i.time, i.stable_dt.min(0.1)));
         // S'il ne se voit nulle part, le son n'est plus écouté du tout.
         self.niveaux = *self.spectre.animer(etat.en_lecture && visible, temps, dt);
+        ondes::retenir(&self.niveaux);
         // Les barres finissent de retomber après une pause.
         if visible && self.niveaux.iter().any(|n| *n > 0.01) {
             ui.ctx().request_repaint_after(IMAGE);
