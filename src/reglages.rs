@@ -466,16 +466,48 @@ fn ligne_curseur(
     });
 }
 
+/// Le panneau du bouton « Double sortie », dans la barre de lecture.
+pub fn panneau_sortie(ui: &mut egui::Ui) {
+    let avant = actuels();
+    let mut r = (*avant).clone();
+    ui.set_width(340.0);
+    Frame::NONE
+        .inner_margin(Margin::symmetric(8, 6))
+        .show(ui, |ui| {
+            // Les menus étirent leurs textes d'un bord à l'autre : pas ici.
+            ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                ui.label(RichText::new("Double sortie").font(titre(16.0)));
+                // Certains PC ont dix appareils : la liste défile, les curseurs restent visibles.
+                ScrollArea::vertical()
+                    .max_height(230.0)
+                    // Sinon le panneau garde la taille qu'il avait avant de connaître les appareils.
+                    .min_scrolled_height(230.0)
+                    .show(ui, |ui| choix_appareil(ui, &mut r));
+                reglages_sortie(ui, &mut r);
+            });
+        });
+    if r != *avant {
+        retenir(r);
+        A_ECRIRE.store(true, Ordering::Relaxed);
+    }
+}
+
 /// Choix du deuxième appareil, de son volume et de son décalage.
 fn double_sortie(ui: &mut egui::Ui, r: &mut Reglages) {
-    let ctx = ui.ctx().clone();
-    let appareils = double::appareils(move || ctx.request_repaint());
-    // Un appareil qu'on vient de brancher doit apparaître tout seul.
-    ui.ctx().request_repaint_after(Duration::from_secs(3));
     aide(
         ui,
         "La musique sort sur la sortie de Windows, et aussi sur l'appareil choisi ici.",
     );
+    choix_appareil(ui, r);
+    reglages_sortie(ui, r);
+}
+
+fn choix_appareil(ui: &mut egui::Ui, r: &mut Reglages) {
+    let ctx = ui.ctx().clone();
+    let appareils = double::appareils(move || ctx.request_repaint());
+    // Un appareil qu'on vient de brancher doit apparaître tout seul.
+    ui.ctx().request_repaint_after(Duration::from_secs(3));
     if let Some(principal) = appareils.iter().find(|a| a.principal) {
         aide(ui, &format!("Sortie de Windows : {}", principal.nom));
     }
@@ -489,13 +521,18 @@ fn double_sortie(ui: &mut egui::Ui, r: &mut Reglages) {
             r.sortie2_nom = appareil.nom.clone();
         }
     }
+    let connu = appareils.is_empty() || appareils.iter().any(|a| a.id == r.sortie2);
+    if !r.sortie2.is_empty() && !connu {
+        // Débranché : il reprendra tout seul à son retour.
+        ligne_appareil(ui, &format!("{} (débranché)", r.sortie2_nom), true);
+    }
+}
+
+fn reglages_sortie(ui: &mut egui::Ui, r: &mut Reglages) {
     if r.sortie2.is_empty() {
         return;
     }
-    if !appareils.is_empty() && !appareils.iter().any(|a| a.id == r.sortie2) {
-        // Débranché : il reprendra tout seul à son retour.
-        ligne_appareil(ui, &format!("{} (débranché)", r.sortie2_nom), true);
-    } else if let Some(probleme) = double::probleme() {
+    if let Some(probleme) = double::probleme() {
         ui.label(RichText::new(format!("Ça ne joue pas : {probleme}.")).color(accent()));
     }
     ui.add_space(4.0);

@@ -353,6 +353,7 @@ impl Compte {
             id: "demo".into(),
             uri: "spotify:artist:demo".into(),
             nom: "Artiste fictif".into(),
+            image: std::env::var("ONDINE_POCHETTE").ok(),
             detail: "Artiste".into(),
             ..Collection::default()
         }

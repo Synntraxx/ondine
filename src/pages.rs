@@ -749,8 +749,11 @@ fn banniere(
     donnees: &Donnees,
     actions: &mut Actions,
 ) {
-    const HAUTEUR: f32 = 210.0;
-    let (zone, _) = ui.allocate_exact_size(vec2(ui.available_width(), HAUTEUR), Sense::hover());
+    // Plus la page est large, plus la bannière est haute.
+    let largeur = ui.available_width();
+    let hauteur = (largeur * 0.29).clamp(230.0, 310.0);
+    let photo_large = (hauteur * 1.5).min((largeur - 300.0).max(largeur * 0.42));
+    let (zone, _) = ui.allocate_exact_size(vec2(largeur, hauteur), Sense::hover());
     let arrondi = CornerRadius::same(14);
     ui.painter().rect_filled(zone, arrondi, RAIL);
     if let Some(url) = fiche.image.as_deref().or(artiste.image.as_deref()) {
@@ -761,19 +764,27 @@ fn banniere(
                     .with_texture(flou, bande),
             );
         }
-        if let images::Etat::Prete(photo) = images::obtenir(ui.ctx(), url, HAUTEUR) {
-            let cadre = zone.with_min_x(zone.right() - HAUTEUR);
+        if let images::Etat::Prete(photo) = images::obtenir(ui.ctx(), url, photo_large) {
+            let cadre = zone.with_min_x(zone.right() - photo_large);
             fondre(ui.painter(), cadre, photo);
         }
     }
 
+    // Les textes et les boutons font environ 150 points : centrés en hauteur.
     let texte = Rect::from_min_max(
-        zone.min + vec2(26.0, 24.0),
-        zone.max - vec2(HAUTEUR * 0.8, 20.0),
+        zone.min + vec2(26.0, (hauteur - 150.0) / 2.0),
+        zone.max - vec2(photo_large * 0.8, 20.0),
     );
     let mut ui = ui.new_child(UiBuilder::new().max_rect(texte));
     ui.label(RichText::new("Artiste").size(13.0));
-    ui.add(Label::new(RichText::new(&artiste.nom).font(titre(36.0))).truncate());
+    ui.add(
+        Label::new(RichText::new(&artiste.nom).font(titre(if largeur < 480.0 {
+            26.0
+        } else {
+            36.0
+        })))
+        .truncate(),
+    );
     let detail = donnees
         .infos
         .get(&artiste.id)
@@ -863,24 +874,37 @@ fn a_propos(ui: &mut egui::Ui, artiste: &Collection, donnees: &Donnees) {
 
 /// Photo dont le bord gauche s'efface progressivement.
 fn fondre(dessin: &egui::Painter, cadre: Rect, photo: egui::TextureId) {
-    const PART: f32 = 0.45;
+    const PART: f32 = 0.32;
+    const PAS: u32 = 12;
     let limite = cadre.left() + cadre.width() * PART;
+    // La photo est carrée et le cadre plus large : on coupe surtout le bas, jamais les têtes.
+    let visible = (cadre.height() / cadre.width()).min(1.0);
+    let haut = (1.0 - visible) * 0.3;
+    // Cadre plus haut que large, dans une petite fenêtre : on coupe les côtés, sans étirer.
+    let large = (cadre.width() / cadre.height()).min(1.0);
+    let u_de = |part: f32| (1.0 - large) / 2.0 + part * large;
     let mut bord = egui::Mesh::with_texture(photo);
-    for (x, u, teinte) in [
-        (cadre.left(), 0.0, Color32::TRANSPARENT),
-        (limite, PART, Color32::WHITE),
-        // Dépasse un peu sur l'autre moitié, pour cacher la jointure.
-        (limite + 3.0, PART + 3.0 / cadre.width(), Color32::WHITE),
-    ] {
-        for (y, v) in [(cadre.top(), 0.0), (cadre.bottom(), 1.0)] {
+    let mut colonne = |x: f32, opacite: f32| {
+        let u = u_de((x - cadre.left()) / cadre.width());
+        for (y, v) in [(cadre.top(), haut), (cadre.bottom(), haut + visible)] {
             bord.vertices.push(egui::epaint::Vertex {
                 pos: pos2(x, y),
                 uv: pos2(u, v),
-                color: teinte,
+                color: Color32::WHITE.gamma_multiply(opacite),
             });
         }
+    };
+    for i in 0..=PAS {
+        let t = i as f32 / PAS as f32;
+        // Douce au début et à la fin : aucun bord visible.
+        colonne(
+            egui::lerp(cadre.left()..=limite, t),
+            t * t * (3.0 - 2.0 * t),
+        );
     }
-    for i in 0..4 {
+    // Dépasse un peu sur l'autre partie, pour cacher la jointure.
+    colonne(limite + 3.0, 1.0);
+    for i in 0..(PAS + 1) * 2 {
         bord.add_triangle(i, i + 1, i + 2);
     }
     let coins = CornerRadius {
@@ -888,7 +912,7 @@ fn fondre(dessin: &egui::Painter, cadre: Rect, photo: egui::TextureId) {
         se: 14,
         ..CornerRadius::ZERO
     };
-    let uv = Rect::from_min_max(pos2(PART, 0.0), pos2(1.0, 1.0));
+    let uv = Rect::from_min_max(pos2(u_de(PART), haut), pos2(u_de(1.0), haut + visible));
     dessin.add(
         RectShape::filled(cadre.with_min_x(limite), coins, Color32::WHITE).with_texture(photo, uv),
     );

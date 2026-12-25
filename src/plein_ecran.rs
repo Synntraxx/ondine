@@ -165,7 +165,7 @@ impl Ondine {
             }
         }
 
-        let zone_volume = rangee.with_min_x(rangee.right() - 240.0);
+        let zone_volume = rangee.with_min_x(rangee.right() - 380.0);
         self.molette_volume(&ui, etat, zone_volume);
         let mut droite = ui.new_child(
             UiBuilder::new()
@@ -177,6 +177,7 @@ impl Ondine {
             self.basculer_plein_ecran(droite.ctx());
         }
         droite.add_space(6.0);
+        bouton_sortie(&mut droite);
         self.volume(&mut droite, etat);
     }
 }

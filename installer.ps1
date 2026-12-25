@@ -12,7 +12,14 @@ if ($LASTEXITCODE -ne 0) { throw 'La compilation a echoue.' }
 try {
     Copy-Item (Join-Path $projet 'target\release\lecteur.exe') $programme -Force
 } catch {
-    throw 'Ondine est encore ouverte : ferme-la, puis relance ce script.'
+    # Ondine est ouverte. Windows accepte de renommer un programme ouvert, pas de l'effacer :
+    # la nouvelle version demarrera au prochain lancement, et effacera l'ancienne.
+    $ancien = Join-Path $racine 'Ondine.ancien.exe'
+    if (Test-Path $ancien) { Remove-Item $ancien -Force }
+    Rename-Item $programme 'Ondine.ancien.exe'
+    try { Copy-Item (Join-Path $projet 'target\release\lecteur.exe') $programme }
+    catch { Rename-Item $ancien 'Ondine.exe'; throw }
+    Write-Output 'Ondine est ouverte : ferme-la et rouvre-la pour avoir la nouvelle version.'
 }
 
 $bureau = [Environment]::GetFolderPath('Desktop')

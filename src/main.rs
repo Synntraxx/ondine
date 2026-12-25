@@ -293,6 +293,7 @@ impl Ondine {
         if bouton(&mut reglages, Icone::PleinEcran, 32.0, None, TEXTE, aide) {
             self.basculer_plein_ecran(reglages.ctx());
         }
+        bouton_sortie(&mut reglages);
         self.volume(&mut reglages, etat);
         reglages.add_space(8.0);
         let duree = etat.morceau.as_ref().map_or(0, |m| m.duree_ms);
@@ -516,7 +517,12 @@ impl Ondine {
     fn volume(&mut self, ui: &mut egui::Ui, etat: &Etat) {
         // On montre la cible : le curseur répond tout de suite, le son suit en douceur.
         let mut volume = self.volume.cible.unwrap_or(f32::from(etat.volume));
-        ui.spacing_mut().slider_width = 110.0;
+        // Plus court dans une petite fenêtre, pour ne pas pousser le temps sur les boutons.
+        ui.spacing_mut().slider_width = if ui.available_width() < 260.0 {
+            76.0
+        } else {
+            110.0
+        };
         let valeur = RichText::new(format!("{volume:.0}"))
             .size(11.5)
             .color(DISCRET);
@@ -1509,6 +1515,19 @@ fn ligne_libre(
     reponse
 }
 
+/// Bouton de la double sortie, coloré quand elle est allumée. Un clic ouvre ses réglages.
+fn bouton_sortie(ui: &mut egui::Ui) {
+    let couleur = if reglages::actuels().sortie2.is_empty() {
+        DISCRET
+    } else {
+        accent()
+    };
+    let reponse = bouton_reponse(ui, Icone::Sorties, 32.0, None, couleur, "Double sortie");
+    egui::Popup::menu(&reponse)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(reglages::panneau_sortie);
+}
+
 /// Bouton « j'aime ».
 fn coeur(ui: &mut egui::Ui, aime: bool) -> bool {
     let (couleur, aide) = if aime {
@@ -1622,6 +1641,8 @@ enum Icone {
     Loupe,
     /// Une recherche déjà faite.
     Horloge,
+    /// Deux enceintes.
+    Sorties,
     PleinEcran,
     QuitterEcran,
     Plus,
@@ -1724,6 +1745,17 @@ fn dessiner_icone(ui: &egui::Ui, icone: Icone, c: Pos2, r: f32, couleur: Color32
         dessin.rect_filled(zone, CornerRadius::same(1), couleur);
     };
     match icone {
+        Icone::Sorties => {
+            let fin = Stroke::new(1.5, couleur);
+            let devant = Rect::from_min_max(point(-0.25, -1.05), point(1.05, 1.05));
+            dessin.rect_stroke(devant, 2, fin, egui::StrokeKind::Middle);
+            dessin.circle_stroke(point(0.4, 0.38), r * 0.32, fin);
+            dessin.circle_filled(point(0.4, -0.5), r * 0.16, couleur);
+            // Celle de derrière, à moitié cachée.
+            let derriere = [(-0.6, -0.75), (-1.1, -0.75), (-1.1, 0.75), (-0.6, 0.75)];
+            let tour = derriere.map(|(x, y)| point(x, y)).to_vec();
+            dessin.add(Shape::line(tour, fin));
+        }
         Icone::Horloge => {
             dessin.circle_stroke(c, r, trait_);
             dessin.line_segment([point(0.0, -0.55), c], trait_);
