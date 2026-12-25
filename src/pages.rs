@@ -74,6 +74,8 @@ pub enum Action {
     Connecter,
     /// Ouvre l'assistant : nouvelle clé, ou mise à jour de Soloist.
     Reparer,
+    /// Ouvre la nouvelle version, déjà en place.
+    Relancer,
     AnnulerConnexion,
     Deconnecter,
     Actualiser,

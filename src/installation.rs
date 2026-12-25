@@ -133,15 +133,22 @@ fn installer(racine: &Path, copier: bool, suivre: &dyn Fn(&'static str, f32)) ->
 }
 
 fn telecharger(avancement: &dyn Fn(f32)) -> Resultat<Vec<u8>> {
-    let erreur = |e: &dyn std::fmt::Display| {
-        format!("le téléchargement de Soloist a échoué : vérifie ta connexion ({e})")
-    };
+    recevoir(ARCHIVE, avancement)
+        .map_err(|e| format!("le téléchargement de Soloist a échoué : {e}"))
+}
+
+/// Télécharge un fichier en mémoire, en HTTPS seulement.
+pub fn recevoir(adresse: &str, avancement: &dyn Fn(f32)) -> Resultat<Vec<u8>> {
+    let erreur = |e: &dyn std::fmt::Display| format!("vérifie ta connexion ({e})");
+    // Les essais se font avec un petit serveur sur ce PC, sans certificat.
+    let local = cfg!(debug_assertions) && adresse.starts_with("http://127.0.0.1:");
     let agent: ureq::Agent = ureq::Agent::config_builder()
-        .https_only(true)
+        .https_only(!local)
+        .user_agent("Ondine")
         .timeout_global(Some(Duration::from_secs(600)))
         .build()
         .into();
-    let mut reponse = agent.get(ARCHIVE).call().map_err(|e| erreur(&e))?;
+    let mut reponse = agent.get(adresse).call().map_err(|e| erreur(&e))?;
     let total = reponse.body().content_length().unwrap_or(0);
     let mut lecteur = reponse.body_mut().as_reader();
     let mut archive = Vec::new();
@@ -153,7 +160,7 @@ fn telecharger(avancement: &dyn Fn(f32)) -> Resultat<Vec<u8>> {
         }
         archive.extend_from_slice(&bloc[..lus]);
         if archive.len() > TAILLE_MAX {
-            return Err("le fichier de Soloist est anormalement gros".into());
+            return Err("le fichier est anormalement gros".into());
         }
         if total > 0 {
             avancement((archive.len() as f32 / total as f32).min(1.0));

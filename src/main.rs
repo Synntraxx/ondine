@@ -12,6 +12,7 @@ mod flou;
 mod images;
 mod infos;
 mod installation;
+mod maj;
 mod menus;
 mod moteur;
 mod ondes;
@@ -111,6 +112,8 @@ struct Ondine {
     /// Titres lancés depuis la page de recherche, le dernier en premier.
     trouves: Vec<Morceau>,
     aimes_lances: Option<AimesLances>,
+    /// « Plus tard » : la nouvelle version attendra le prochain lancement.
+    maj_plus_tard: bool,
     memoire: Arc<AtomicU64>,
     mesures: Mesures,
 }
@@ -154,6 +157,8 @@ impl Ondine {
         memoire: Arc<AtomicU64>,
     ) -> Self {
         let demo = soloist.is_none();
+        let ctx = cc.egui_ctx.clone();
+        maj::demarrer(move || ctx.request_repaint());
         charger_polices(&cc.egui_ctx);
         appliquer_style(&cc.egui_ctx);
         let (client, compte) = if demo {
@@ -219,6 +224,7 @@ impl Ondine {
             derniere_recherche: None,
             trouves: stockage::lire("trouves").unwrap_or_default(),
             aimes_lances: None,
+            maj_plus_tard: false,
             memoire,
             mesures: Mesures::new(),
         }
@@ -690,6 +696,11 @@ impl Ondine {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }
+            Action::Relancer => {
+                if maj::relancer().is_ok() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
             Action::Connecter => self.compte.connecter(&self.client_id),
             Action::AnnulerConnexion => self.compte.annuler_connexion(),
             Action::Deconnecter => {
@@ -760,6 +771,31 @@ impl Ondine {
         }
     }
 
+    /// Un bandeau en haut de la page : la nouvelle version est là, on relance quand on veut.
+    fn annoncer_version(&mut self, ui: &mut egui::Ui, version: &str, actions: &mut Actions) {
+        let largeur = ui.available_width() - 16.0;
+        let (zone, _) = ui.allocate_exact_size(vec2(largeur, 52.0), Sense::hover());
+        ui.painter()
+            .rect_filled(zone, CornerRadius::same(12), SURVOL);
+        let mut boutons = ui.new_child(
+            UiBuilder::new()
+                .max_rect(zone.shrink2(vec2(9.0, 0.0)))
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+        boutons.spacing_mut().item_spacing.x = 8.0;
+        if pages::bouton_texte(&mut boutons, "Relancer", true) {
+            actions.push(Action::Relancer);
+        }
+        if pages::bouton_texte(&mut boutons, "Plus tard", false) {
+            self.maj_plus_tard = true;
+        }
+        let fin = boutons.min_rect().left() - 12.0;
+        let texte = Rect::from_min_max(zone.min + vec2(16.0, 0.0), pos2(fin, zone.bottom()));
+        let haut = format!("Ondine {version} est prête");
+        deux_lignes(ui, texte, &haut, "La musique s'arrêtera un instant.", TEXTE);
+        ui.add_space(14.0);
+    }
+
     fn page_centrale(
         &mut self,
         ui: &mut egui::Ui,
@@ -787,6 +823,12 @@ impl Ondine {
                 actions.push(Action::Reparer);
             }
             ui.add_space(12.0);
+        }
+
+        if !self.maj_plus_tard
+            && let maj::Etat::Prete(version) = maj::etat()
+        {
+            self.annoncer_version(ui, &version, actions);
         }
 
         if let Some((message, quand)) = &donnees.info
@@ -2032,6 +2074,11 @@ fn appliquer_style(ctx: &egui::Context) {
 }
 
 fn main() -> eframe::Result {
+    if std::env::args().any(|a| a == "--version") {
+        maj::dire_version();
+        return Ok(());
+    }
+    maj::attendre_la_precedente();
     let demo = std::env::args().any(|a| a == "--demo");
     reglages::charger();
     if !demo && installation::necessaire() {

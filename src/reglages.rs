@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32};
 use serde::{Deserialize, Serialize};
 
 use super::*;
-use crate::double;
 use crate::ondes::{Forme, Place};
+use crate::{double, maj};
 
 /// Les entrées du menu de gauche : (clé, nom).
 pub const MENU_GAUCHE: [(&str, &str); 5] = [
@@ -73,6 +73,8 @@ pub struct Reglages {
     pub ram: bool,
     pub images: bool,
     pub garder_recherches: bool,
+    /// Regarder sur GitHub, au lancement, s'il y a une nouvelle version.
+    pub maj_auto: bool,
     /// Largeur des colonnes de gauche et de droite.
     pub largeurs: [f32; 2],
     /// Deuxième appareil où sort la musique ; vide si on n'en veut pas.
@@ -112,6 +114,7 @@ impl Default for Reglages {
             ram: true,
             images: true,
             garder_recherches: true,
+            maj_auto: true,
             largeurs: LARGEURS,
             sortie2: String::new(),
             sortie2_nom: String::new(),
@@ -372,6 +375,15 @@ pub fn page(ui: &mut egui::Ui, recherches: &[String], actions: &mut Actions) {
             );
             historique(ui, recherches, actions);
 
+            section(ui, "Mises à jour");
+            option(
+                ui,
+                "Mettre à jour Ondine toute seule",
+                "Au lancement, elle prend la dernière version publiée sur GitHub.",
+                &mut r.maj_auto,
+            );
+            mises_a_jour(ui, actions);
+
             ui.add_space(18.0);
             if pages::bouton_texte(ui, "Tout remettre par défaut", false) {
                 r = Reglages::default();
@@ -403,6 +415,26 @@ fn section(ui: &mut egui::Ui, nom: &str) {
 fn aide(ui: &mut egui::Ui, texte: &str) {
     ui.label(RichText::new(texte).size(12.5).color(DISCRET));
     ui.add_space(2.0);
+}
+
+/// La version actuelle, et où en est la mise à jour.
+fn mises_a_jour(ui: &mut egui::Ui, actions: &mut Actions) {
+    let etat = maj::etat();
+    let suite = match &etat {
+        maj::Etat::Repos => String::new(),
+        maj::Etat::Recherche => "recherche d'une nouvelle version…".into(),
+        maj::Etat::AJour => "c'est la dernière.".into(),
+        maj::Etat::Telechargement(version, part) => {
+            format!("téléchargement de la {version}, {:.0} %", part * 100.0)
+        }
+        maj::Etat::Prete(version) => format!("la {version} est prête."),
+        maj::Etat::Erreur(erreur) => format!("mise à jour impossible : {erreur}."),
+    };
+    let lien = if suite.is_empty() { "" } else { " : " };
+    aide(ui, &format!("Version {}{lien}{suite}", maj::ACTUELLE));
+    if matches!(etat, maj::Etat::Prete(_)) && pages::bouton_texte(ui, "Relancer Ondine", true) {
+        actions.push(Action::Relancer);
+    }
 }
 
 /// Un nom, un curseur, et sa valeur. Le curseur rétrécit avec la fenêtre.

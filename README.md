@@ -54,8 +54,10 @@ L'assistant te guide à chaque étape.
 **Windows affiche un avertissement ?** C'est normal, le fichier n'est pas signé. Si tu l'as bien
 téléchargé ici, clique sur « Informations complémentaires », puis « Exécuter quand même ».
 
-**Mettre à jour :** lance le nouvel installateur et clique sur **Mettre à jour**. Tes clés, tes
-réglages et ta connexion sont gardés.
+**Mettre à jour :** à partir de la version 0.3, Ondine le fait toute seule. Au lancement, elle
+télécharge la dernière version publiée ici, la vérifie et te propose de relancer. Ça se coupe dans
+**Réglages > Mises à jour**. Avec une version plus ancienne, lance le nouvel installateur et clique
+sur **Mettre à jour**. Dans les deux cas, tes clés, tes réglages et ta connexion sont gardés.
 
 ## Tes clés et tes données
 
@@ -65,6 +67,7 @@ réglages et ta connexion sont gardés.
 - Ondine n'a pas besoin de ton mot de passe ni de ton « Client secret ».
 - Pour les pages d'artistes, Ondine envoie le nom ou l'identifiant public de l'artiste à
   Wikipédia, Wikidata, Deezer, MusicBrainz et ListenBrainz. Rien sur toi.
+- Au lancement, Ondine demande à GitHub le numéro de la dernière version. Rien d'autre n'est envoyé.
 
 ## Comment ça marche
 
@@ -112,6 +115,7 @@ cargo test
 | `src/double.rs` | Double sortie |
 | `src/reglages.rs` | Page des réglages |
 | `src/installation.rs` | Installation et mise à jour |
+| `src/maj.rs` | Mise à jour automatique |
 
 ## Questions fréquentes
 
