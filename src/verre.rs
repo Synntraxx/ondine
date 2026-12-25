@@ -8,6 +8,7 @@ use eframe::egui::{Mesh, TextureId};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use super::*;
+use crate::reglages::StyleFond;
 
 const FONDU: f32 = 0.8;
 
@@ -45,6 +46,11 @@ unsafe extern "system" {
         valeur: *const c_void,
         taille: u32,
     ) -> i32;
+}
+
+/// La fenêtre, ou un pointeur nul si on ne la connaît pas.
+pub fn fenetre() -> *mut c_void {
+    FENETRE.load(Ordering::Relaxed) as *mut c_void
 }
 
 /// Coins ronds, ou carrés en plein écran.
@@ -85,7 +91,12 @@ fn activer(cc: &eframe::CreationContext<'_>) -> bool {
     };
     FENETRE.store(poignee.hwnd.get(), Ordering::Relaxed);
     arrondir(true);
-    acrylique(!reglages::leger())
+    acrylique(transparente())
+}
+
+/// Voit-on ce qu'il y a derrière la fenêtre ?
+fn transparente() -> bool {
+    !reglages::leger() && reglages::actuels().transparence
 }
 
 /// Allume ou éteint le flou de Windows. Faux s'il refuse.
@@ -121,7 +132,8 @@ pub struct Fond {
     couleur: Color32,
     ancienne_couleur: Color32,
     teinte_menus: Color32,
-    /// Version légère affichée en ce moment ?
+    /// Ce qui est affiché en ce moment.
+    transparente: bool,
     leger: bool,
     /// Barres de la couleur principale, au lieu de celle de la pochette.
     fixe: bool,
@@ -137,6 +149,7 @@ impl Fond {
             couleur: reglages::principale(),
             ancienne_couleur: reglages::principale(),
             teinte_menus: Color32::TRANSPARENT,
+            transparente: transparente(),
             leger: reglages::leger(),
             fixe: false,
         }
@@ -176,12 +189,20 @@ impl Fond {
             .lerp_to_gamma(self.couleur, self.avance())
     }
 
-    pub fn dessiner(&mut self, ui: &egui::Ui, pochette: Option<&str>, hauteur_barre: f32) {
+    /// `lecteur` : la barre de lecture et ses coins, à assombrir un peu.
+    pub fn dessiner(&mut self, ui: &egui::Ui, pochette: Option<&str>, lecteur: Option<(Rect, u8)>) {
         let zone = ui.ctx().content_rect();
         let leger = reglages::leger();
         if leger != self.leger {
             self.leger = leger;
-            acrylique(!leger);
+            if leger {
+                images::vider();
+            }
+        }
+        let transparente = transparente();
+        if transparente != self.transparente {
+            self.transparente = transparente;
+            acrylique(transparente);
         }
         let options = reglages::actuels();
         self.fixe = leger || !options.couleur_pochette;
@@ -190,16 +211,20 @@ impl Fond {
         } else {
             self.couleur_pochette()
         });
-        // Pas d'image floue à préparer ni à garder en version légère.
-        let pochette = pochette.filter(|_| !leger);
-        if leger {
+        // Pas d'image floue à préparer ni à garder si rien n'en dépend.
+        let inutile = leger
+            || (options.fond == StyleFond::Uni
+                && !options.couleur_pochette
+                && !options.boutons_pochette);
+        let pochette = pochette.filter(|_| !inutile);
+        if inutile {
             self.actuelle = None;
             self.precedente = None;
         }
         self.teinter_menus(ui.ctx());
         let dessin = ui.painter();
         // Sans le flou de Windows, un fond opaque : sinon le texte serait illisible.
-        let base = if self.verre && !leger { 70 } else { 255 };
+        let base = if self.verre && transparente { 70 } else { 255 };
         dessin.rect_filled(zone, 0, Color32::from_rgba_unmultiplied(12, 11, 13, base));
 
         if let Some(url) = pochette
@@ -215,42 +240,63 @@ impl Fond {
         if avance < 1.0 {
             ui.ctx().request_repaint_after(IMAGE);
         }
-        match self.actuelle {
-            Some(texture) => {
-                if let Some(ancienne) = self.precedente.filter(|_| avance < 1.0) {
-                    peindre(dessin, zone, ancienne, 1.0 - avance);
-                }
-                peindre(dessin, zone, texture, avance);
+        let force = options.fond_force / 100.0;
+        match (options.fond, self.actuelle) {
+            _ if leger => {}
+            (StyleFond::Uni, _) => {}
+            (StyleFond::Couleur, _) => {
+                // Plus clair en haut, et assez sombre pour lire partout.
+                let couleur = self.couleur_pochette();
+                let teinte = |part: f32| NOIR.lerp_to_gamma(couleur, part).gamma_multiply(force);
+                let [haut, coin, bas] = [0.55, 0.4, 0.14].map(teinte);
+                quatre_coins(dessin, zone, [haut, coin, bas, bas]);
             }
-            None if leger => {}
-            None => degrade(dessin, zone),
+            (StyleFond::Pochette, Some(texture)) => {
+                if let Some(ancienne) = self.precedente.filter(|_| avance < 1.0) {
+                    peindre(dessin, zone, ancienne, (1.0 - avance) * force);
+                }
+                peindre(dessin, zone, texture, avance * force);
+            }
+            (StyleFond::Pochette, None) => {
+                let coins = [(54, 46, 62), (26, 58, 50), (48, 38, 42), (24, 26, 36)];
+                let coins = coins.map(|(r, v, b)| Color32::from_rgba_unmultiplied(r, v, b, 150));
+                quatre_coins(dessin, zone, coins);
+            }
         }
         // La barre de lecture, un peu plus sombre que le reste.
-        let barre = zone.with_min_y(zone.bottom() - hauteur_barre);
-        dessin.rect_filled(barre, 0, Color32::from_black_alpha(70));
+        if let Some((barre, arrondi)) = lecteur {
+            let sombre = if arrondi > 0 { 120 } else { 70 };
+            dessin.rect_filled(barre, arrondi, Color32::from_black_alpha(sombre));
+            if arrondi > 0 {
+                // Détachée du fond : un voile clair et un trait fin.
+                dessin.rect_filled(barre, arrondi, Color32::from_white_alpha(14));
+                let tour = Stroke::new(1.0, filet());
+                dessin.rect_stroke(barre, arrondi, tour, egui::StrokeKind::Inside);
+            }
+        }
     }
 }
 
 /// Étire l'image pour couvrir toute la fenêtre, sans la déformer.
 fn peindre(dessin: &egui::Painter, zone: Rect, texture: TextureId, opacite: f32) {
-    const OPACITE: f32 = 165.0;
     let (l, h) = (zone.width(), zone.height());
     let visible = vec2((l / h).min(1.0), (h / l).min(1.0));
     let uv = Rect::from_center_size(pos2(0.5, 0.5), visible);
-    let teinte = Color32::from_white_alpha((OPACITE * opacite) as u8);
+    let teinte = Color32::from_white_alpha((255.0 * opacite) as u8);
     dessin.image(texture, zone, uv, teinte);
 }
 
-/// Fond de repli quand rien ne joue.
-fn degrade(dessin: &egui::Painter, zone: Rect) {
+/// Un dégradé entre quatre couleurs : haut gauche, haut droite, bas droite, bas gauche.
+pub fn quatre_coins(dessin: &egui::Painter, zone: Rect, couleurs: [Color32; 4]) {
     let mut forme = Mesh::default();
-    for (coin, (r, v, b)) in [
-        (zone.left_top(), (54, 46, 62)),
-        (zone.right_top(), (26, 58, 50)),
-        (zone.right_bottom(), (48, 38, 42)),
-        (zone.left_bottom(), (24, 26, 36)),
-    ] {
-        forme.colored_vertex(coin, Color32::from_rgba_unmultiplied(r, v, b, 150));
+    let coins = [
+        zone.left_top(),
+        zone.right_top(),
+        zone.right_bottom(),
+        zone.left_bottom(),
+    ];
+    for (coin, couleur) in coins.into_iter().zip(couleurs) {
+        forme.colored_vertex(coin, couleur);
     }
     forme.add_triangle(0, 1, 2);
     forme.add_triangle(0, 2, 3);

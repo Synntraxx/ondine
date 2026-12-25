@@ -576,7 +576,7 @@ impl eframe::App for Assistant {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.fond.dessiner(ui, None, 0.0);
+        self.fond.dessiner(ui, None, None);
         let tout = ui.max_rect();
         let haut = tout.with_max_y(tout.top() + 60.0);
         fenetre::poignee(ui, haut, "barre de l'assistant");

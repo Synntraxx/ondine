@@ -47,6 +47,86 @@ const COULEURS: [(&str, [u8; 3]); 8] = [
     ("Blanc", [235, 232, 230]),
 ];
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum StyleFond {
+    /// La pochette, très floue.
+    #[default]
+    Pochette,
+    /// Un dégradé de sa couleur.
+    Couleur,
+    /// Toujours le même gris foncé.
+    Uni,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum StyleLecteur {
+    /// Collé en bas, la progression sur toute la largeur.
+    #[default]
+    Classique,
+    /// Une carte aux coins ronds, détachée des bords.
+    Flottant,
+    /// La progression sous les boutons, entre les deux temps.
+    Centre,
+    FlottantCentre,
+    /// Plus fin.
+    Compact,
+}
+
+impl StyleLecteur {
+    pub fn flottant(self) -> bool {
+        matches!(self, Self::Flottant | Self::FlottantCentre)
+    }
+
+    pub fn centre(self) -> bool {
+        matches!(self, Self::Centre | Self::FlottantCentre)
+    }
+
+    /// Place prise en bas de la fenêtre, marges comprises.
+    pub fn hauteur(self) -> f32 {
+        match self {
+            Self::Classique => 88.0,
+            Self::Flottant => 100.0,
+            Self::Centre => 96.0,
+            Self::FlottantCentre => 112.0,
+            Self::Compact => 62.0,
+        }
+    }
+
+    pub fn arrondi(self) -> u8 {
+        if self.flottant() { 18 } else { 0 }
+    }
+
+    /// Le lecteur lui-même, dans la place qui lui est réservée.
+    pub fn cadre(self, place: Rect) -> Rect {
+        if self.flottant() {
+            Rect::from_min_max(place.min + vec2(14.0, 4.0), place.max - vec2(14.0, 14.0))
+        } else {
+            place
+        }
+    }
+
+    /// Largeur de la ligne de progression quand elle est au milieu.
+    pub fn ligne_centrale(largeur: f32) -> f32 {
+        (largeur * 0.32).clamp(228.0, 520.0) - 92.0
+    }
+
+    /// Où dessiner la progression : la ligne est en haut de cette zone.
+    pub fn progression(self, place: Rect) -> Rect {
+        let cadre = self.cadre(place);
+        let ligne = if self.centre() {
+            let largeur = Self::ligne_centrale(cadre.width());
+            let milieu = pos2(cadre.center().x, cadre.center().y + 30.0);
+            Rect::from_center_size(milieu, vec2(largeur, 0.0))
+        } else if self.flottant() {
+            let ligne = cadre.shrink2(vec2(22.0, 8.0));
+            ligne.with_max_y(ligne.top())
+        } else {
+            cadre.with_max_y(cadre.top())
+        };
+        ligne.with_max_y(ligne.top() + 14.0)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Reglages {
@@ -58,6 +138,17 @@ pub struct Reglages {
     pub police: String,
     pub logo: bool,
     pub leger: bool,
+    /// Ne rien dessiner quand on ne voit pas Ondine.
+    pub veille: bool,
+    pub animations: bool,
+    pub fond: StyleFond,
+    /// Force de la pochette ou de sa couleur dans le fond, en pour cent.
+    pub fond_force: f32,
+    /// Laisser voir, en flou, ce qu'il y a derrière la fenêtre.
+    pub transparence: bool,
+    pub lecteur: StyleLecteur,
+    /// Colonnes de gauche et de droite réduites aux images.
+    pub reduites: [bool; 2],
     pub menu: Vec<String>,
     pub menu_cache: Vec<String>,
     pub commandes: Vec<String>,
@@ -88,6 +179,8 @@ pub struct Reglages {
 
 const RETARD_MAX: f32 = 500.0;
 const LARGEURS: [f32; 2] = [246.0, 300.0];
+/// Largeur d'une colonne réduite.
+pub const REDUITE: f32 = 72.0;
 const LIMITES: [std::ops::RangeInclusive<f32>; 2] = [200.0..=400.0, 240.0..=460.0];
 /// Place toujours laissée à la page du milieu.
 const MILIEU: f32 = 400.0;
@@ -102,6 +195,13 @@ impl Default for Reglages {
             police: POLICES[0].0.into(),
             logo: true,
             leger: false,
+            veille: true,
+            animations: true,
+            fond: StyleFond::default(),
+            fond_force: 65.0,
+            transparence: true,
+            lecteur: StyleLecteur::default(),
+            reduites: [false; 2],
             menu: cles(&MENU_GAUCHE),
             menu_cache: Vec::new(),
             commandes: cles(&COMMANDES),
@@ -192,6 +292,7 @@ pub fn charger() {
     for (largeur, limites) in reglages.largeurs.iter_mut().zip(LIMITES) {
         *largeur = largeur.clamp(*limites.start(), *limites.end());
     }
+    reglages.fond_force = reglages.fond_force.clamp(10.0, 100.0);
     reglages.sortie2_volume = reglages.sortie2_volume.clamp(0.0, 100.0);
     reglages.sortie2_retard = reglages.sortie2_retard.clamp(0.0, RETARD_MAX);
     retenir(reglages);
@@ -218,9 +319,35 @@ pub fn enregistrer(ctx: &egui::Context) {
 
 /// Largeurs des deux colonnes, réduites si la fenêtre est trop petite.
 pub fn colonnes(total: f32) -> [f32; 2] {
-    let [gauche, droite] = actuels().largeurs;
-    let part = ((total - MILIEU) / (gauche + droite)).clamp(0.1, 1.0);
-    [(gauche * part).round(), (droite * part).round()]
+    let r = actuels();
+    largeurs(r.largeurs, r.reduites, total)
+}
+
+fn largeurs(voulues: [f32; 2], reduites: [bool; 2], total: f32) -> [f32; 2] {
+    // Une colonne réduite garde sa largeur ; les autres se partagent le reste.
+    let somme = |choisies: bool| -> f32 {
+        (0..2)
+            .filter(|i| reduites[*i] == choisies)
+            .map(|i| if choisies { REDUITE } else { voulues[i] })
+            .sum()
+    };
+    let place = total - MILIEU - somme(true);
+    let part = (place / somme(false).max(1.0)).clamp(0.1, 1.0);
+    std::array::from_fn(|i| {
+        if reduites[i] {
+            REDUITE
+        } else {
+            (voulues[i] * part).round()
+        }
+    })
+}
+
+/// Réduit une colonne à ses images, ou la rouvre.
+pub fn replier(a_gauche: bool, reduite: bool) {
+    let mut r = (*actuels()).clone();
+    r.reduites[usize::from(!a_gauche)] = reduite;
+    retenir(r);
+    A_ECRIRE.store(true, Ordering::Relaxed);
 }
 
 /// Change la largeur d'une colonne ; sans `voulue`, lui rend sa taille d'origine.
@@ -228,7 +355,11 @@ pub fn elargir(a_gauche: bool, voulue: Option<f32>, actuelles: [f32; 2], total: 
     let (i, autre) = if a_gauche { (0, 1) } else { (1, 0) };
     let mut r = (*actuels()).clone();
     // Ce qui est affiché fait foi : la fenêtre a pu réduire les colonnes.
-    r.largeurs = actuelles;
+    for (j, actuelle) in actuelles.into_iter().enumerate() {
+        if !r.reduites[j] {
+            r.largeurs[j] = actuelle;
+        }
+    }
     let place = (total - MILIEU - actuelles[autre]).max(*LIMITES[i].start());
     r.largeurs[i] = voulue
         .unwrap_or(LARGEURS[i])
@@ -251,142 +382,63 @@ fn completer(ordre: &mut Vec<String>, connus: &[(&str, &str)]) {
 
 // --- La page ---
 
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Categorie {
+    #[default]
+    Apparence,
+    Lecteur,
+    Colonnes,
+    Son,
+    Performances,
+    General,
+}
+
+const CATEGORIES: [(Categorie, Icone, &str); 6] = [
+    (Categorie::Apparence, Icone::Oeil(true), "Apparence"),
+    (Categorie::Lecteur, Icone::Lecture, "Lecteur"),
+    (Categorie::Colonnes, Icone::Volet(true), "Colonnes"),
+    (Categorie::Son, Icone::Volume(2), "Son"),
+    (Categorie::Performances, Icone::Eclair, "Performances"),
+    (Categorie::General, Icone::Reglages, "Général"),
+];
+
 pub fn page(ui: &mut egui::Ui, recherches: &[String], actions: &mut Actions) {
     let avant = actuels();
     let mut r = (*avant).clone();
     ui.label(RichText::new("Réglages").font(titre(28.0)));
     ui.add_space(12.0);
-    defilement::vertical(ui, "reglages", |ui, zone| {
+    let id = egui::Id::unique("catégorie des réglages");
+    let mut categorie: Categorie = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    ui.horizontal_wrapped(|ui| {
+        const ESPACE: f32 = 8.0;
+        ui.spacing_mut().item_spacing = vec2(ESPACE, ESPACE);
+        // Une rangée de six, ou deux de trois : jamais un bouton tout seul.
+        let place = (ui.available_width() - 16.0).min(860.0);
+        let nombre = if place < 760.0 { 3.0 } else { 6.0 };
+        let largeur = ((place - ESPACE * (nombre - 1.0)) / nombre).floor();
+        for (possible, icone, nom) in CATEGORIES {
+            if onglet(ui, largeur, icone, nom, categorie == possible) {
+                categorie = possible;
+            }
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(id, categorie));
+    ui.add_space(14.0);
+    // Chaque catégorie garde sa place dans le défilement.
+    let cle = format!("reglages {}", categorie as u8);
+    defilement::vertical(ui, &cle, |ui, zone| {
         zone.show(ui, |ui| {
+            ui.set_max_width(ui.available_width().min(860.0));
             ui.spacing_mut().item_spacing.y = 6.0;
-            section(ui, "Couleur");
-            couleurs(ui, &mut r);
-            option(
-                ui,
-                "Accorder les barres à la pochette",
-                "Progression, volume et spectre prennent la couleur du morceau.",
-                &mut r.couleur_pochette,
-            );
-            option(
-                ui,
-                "Accorder les boutons à la pochette",
-                "J'aime, lecture, logo… Sans ça, ils gardent la couleur choisie au-dessus.",
-                &mut r.boutons_pochette,
-            );
-
-            section(ui, "Police");
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                for (nom, ..) in POLICES {
-                    if pages::bouton_texte(ui, nom, r.police == nom) {
-                        r.police = nom.into();
-                    }
+            match categorie {
+                Categorie::Apparence => apparence(ui, &mut r),
+                Categorie::Lecteur => lecteur(ui, &mut r),
+                Categorie::Colonnes => reglages_colonnes(ui, &mut r),
+                Categorie::Son => {
+                    bloc(ui, "Double sortie", |ui| double_sortie(ui, &mut r));
                 }
-            });
-
-            section(ui, "Spectre");
-            choix(
-                ui,
-                &mut r.spectre_place,
-                &[
-                    (Place::Petit, "À côté du temps"),
-                    (Place::Entier, "Dans tout le lecteur"),
-                    (Place::Cache, "Caché"),
-                ],
-            );
-            if r.spectre_place != Place::Cache {
-                choix(
-                    ui,
-                    &mut r.spectre_forme,
-                    &[
-                        (Forme::Barres, "Barres"),
-                        (Forme::Miroir, "Miroir"),
-                        (Forme::Vague, "Vague"),
-                        (Forme::Points, "Points"),
-                    ],
-                );
-            }
-            option(
-                ui,
-                "Mini spectre des playlists",
-                "À gauche, à côté de la playlist ou des titres aimés que tu écoutes.",
-                &mut r.mini_spectre,
-            );
-
-            section(ui, "Double sortie");
-            double_sortie(ui, &mut r);
-
-            section(ui, "Affichage");
-            option(
-                ui,
-                "Afficher le logo",
-                "Le nom « Ondine » en haut à gauche.",
-                &mut r.logo,
-            );
-            option(
-                ui,
-                "Afficher les bordures",
-                "Les traits fins entre les colonnes, les titres et autour des cartes.",
-                &mut r.bordures,
-            );
-            option(
-                ui,
-                "Afficher les barres de défilement",
-                "Sans elles, il reste la molette et les flèches.",
-                &mut r.barres,
-            );
-            option(
-                ui,
-                "Afficher la mémoire",
-                "Le compteur de RAM, en haut à droite.",
-                &mut r.ram,
-            );
-            option(
-                ui,
-                "Afficher les images par seconde",
-                "La fluidité, en haut à droite.",
-                &mut r.images,
-            );
-            option(
-                ui,
-                "Thème ultra léger",
-                "Fond uni, sans flou ni spectre : moins de mémoire et de processeur.",
-                &mut r.leger,
-            );
-
-            section(ui, "Taille des colonnes");
-            aide(ui, "Tu peux aussi tirer les traits entre les colonnes. Un double-clic remet la taille.");
-            for (i, nom) in ["Gauche", "Droite"].into_iter().enumerate() {
-                ligne_curseur(ui, nom, &mut r.largeurs[i], LIMITES[i].clone(), "");
-            }
-
-            section(ui, "Menu de gauche");
-            aide(ui, "Les flèches changent l'ordre, l'œil affiche ou cache.");
-            ordre(ui, &mut r.menu, &MENU_GAUCHE, &mut r.menu_cache);
-            section(ui, "Boutons de lecture");
-            ordre(ui, &mut r.commandes, &COMMANDES, &mut r.commandes_cachees);
-
-            section(ui, "Historique de recherche");
-            option(
-                ui,
-                "Retenir mes recherches",
-                "Seulement sur ce PC. Un clic sur une recherche la relance.",
-                &mut r.garder_recherches,
-            );
-            historique(ui, recherches, actions);
-
-            section(ui, "Mises à jour");
-            option(
-                ui,
-                "Mettre à jour Ondine toute seule",
-                "Au lancement, elle prend la dernière version publiée sur GitHub.",
-                &mut r.maj_auto,
-            );
-            mises_a_jour(ui, actions);
-
-            ui.add_space(18.0);
-            if pages::bouton_texte(ui, "Tout remettre par défaut", false) {
-                r = Reglages::default();
+                Categorie::Performances => performances(ui, &mut r),
+                Categorie::General => general(ui, &mut r, recherches, actions),
             }
             ui.add_space(defilement::MARGE_BASSE);
         })
@@ -406,10 +458,384 @@ pub fn page(ui: &mut egui::Ui, recherches: &[String], actions: &mut Actions) {
     }
 }
 
-fn section(ui: &mut egui::Ui, nom: &str) {
-    ui.add_space(14.0);
-    ui.label(RichText::new(nom).font(titre(18.0)));
+fn apparence(ui: &mut egui::Ui, r: &mut Reglages) {
+    if r.leger {
+        aide(
+            ui,
+            "Le mode ultra léger est allumé : le fond reste uni et les pochettes sont cachées.",
+        );
+    }
+    bloc(ui, "Couleur", |ui| {
+        couleurs(ui, r);
+        option(
+            ui,
+            "Accorder les barres à la pochette",
+            "Progression, volume et spectre prennent la couleur du morceau.",
+            &mut r.couleur_pochette,
+        );
+        option(
+            ui,
+            "Accorder les boutons à la pochette",
+            "J'aime, lecture, logo… Sans ça, ils gardent la couleur choisie au-dessus.",
+            &mut r.boutons_pochette,
+        );
+    });
+    bloc(ui, "Fond", |ui| {
+        tuiles(
+            ui,
+            &mut r.fond,
+            &[
+                (StyleFond::Pochette, "Pochette floue"),
+                (StyleFond::Couleur, "Couleur du morceau"),
+                (StyleFond::Uni, "Uni"),
+            ],
+            apercu_fond,
+        );
+        if r.fond != StyleFond::Uni {
+            ligne_curseur(ui, "Intensité", &mut r.fond_force, 10.0..=100.0, "%");
+        }
+        option(
+            ui,
+            "Transparence",
+            "On devine, en flou, ce qu'il y a derrière la fenêtre.",
+            &mut r.transparence,
+        );
+    });
+    bloc(ui, "Police", |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            for (nom, ..) in POLICES {
+                if pages::bouton_texte(ui, nom, r.police == nom) {
+                    r.police = nom.into();
+                }
+            }
+        });
+    });
+    bloc(ui, "Affichage", |ui| {
+        option(
+            ui,
+            "Animations",
+            "La pochette vole vers les titres aimés ou la playlist quand tu l'ajoutes.",
+            &mut r.animations,
+        );
+        option(
+            ui,
+            "Logo",
+            "Le nom « Ondine » en haut à gauche.",
+            &mut r.logo,
+        );
+        option(
+            ui,
+            "Bordures",
+            "Les traits fins entre les colonnes, les titres et autour des cartes.",
+            &mut r.bordures,
+        );
+        option(
+            ui,
+            "Barres de défilement",
+            "Sans elles, il reste la molette et les flèches.",
+            &mut r.barres,
+        );
+    });
+}
+
+fn lecteur(ui: &mut egui::Ui, r: &mut Reglages) {
+    bloc(ui, "Style", |ui| {
+        tuiles(
+            ui,
+            &mut r.lecteur,
+            &[
+                (StyleLecteur::Classique, "Classique"),
+                (StyleLecteur::Flottant, "Flottant"),
+                (StyleLecteur::Centre, "Centré"),
+                (StyleLecteur::FlottantCentre, "Flottant centré"),
+                (StyleLecteur::Compact, "Compact"),
+            ],
+            apercu_lecteur,
+        );
+    });
+    bloc(ui, "Spectre", |ui| {
+        choix(
+            ui,
+            &mut r.spectre_place,
+            &[
+                (Place::Petit, "À côté du temps"),
+                (Place::Entier, "Dans tout le lecteur"),
+                (Place::Cache, "Caché"),
+            ],
+        );
+        if r.spectre_place != Place::Cache {
+            choix(
+                ui,
+                &mut r.spectre_forme,
+                &[
+                    (Forme::Barres, "Barres"),
+                    (Forme::Miroir, "Miroir"),
+                    (Forme::Vague, "Vague"),
+                    (Forme::Points, "Points"),
+                ],
+            );
+        }
+    });
+    bloc(ui, "Boutons de lecture", |ui| {
+        aide(ui, "Les flèches changent l'ordre, l'œil affiche ou cache.");
+        ordre(ui, &mut r.commandes, &COMMANDES, &mut r.commandes_cachees);
+    });
+}
+
+fn reglages_colonnes(ui: &mut egui::Ui, r: &mut Reglages) {
+    bloc(ui, "Réduire", |ui| {
+        let [gauche, droite] = &mut r.reduites;
+        option(
+            ui,
+            "Colonne de gauche réduite",
+            "Seulement les icônes du menu et les pochettes des playlists.",
+            gauche,
+        );
+        option(
+            ui,
+            "Colonne de droite réduite",
+            "Seulement la pochette en cours et celles des titres à suivre.",
+            droite,
+        );
+    });
+    bloc(ui, "Taille", |ui| {
+        aide(
+            ui,
+            "Tu peux aussi tirer les traits entre les colonnes. Un double-clic remet la taille.",
+        );
+        for (i, nom) in ["Gauche", "Droite"].into_iter().enumerate() {
+            ligne_curseur(ui, nom, &mut r.largeurs[i], LIMITES[i].clone(), "");
+        }
+    });
+    bloc(ui, "Menu de gauche", |ui| {
+        aide(ui, "Les flèches changent l'ordre, l'œil affiche ou cache.");
+        ordre(ui, &mut r.menu, &MENU_GAUCHE, &mut r.menu_cache);
+        option(
+            ui,
+            "Mini spectre des playlists",
+            "À côté de la playlist ou des titres aimés que tu écoutes.",
+            &mut r.mini_spectre,
+        );
+    });
+}
+
+fn performances(ui: &mut egui::Ui, r: &mut Reglages) {
+    bloc(ui, "Économie", |ui| {
+        option(
+            ui,
+            "Mise en veille automatique",
+            "Quand on ne voit pas Ondine (réduite ou derrière une autre fenêtre), elle arrête de dessiner et d'écouter le spectre. La musique continue.",
+            &mut r.veille,
+        );
+        option(
+            ui,
+            "Mode ultra léger",
+            "Tout le temps : fond uni, sans pochettes, flou, spectre ni animations.",
+            &mut r.leger,
+        );
+    });
+    bloc(ui, "Compteurs", |ui| {
+        option(
+            ui,
+            "Mémoire",
+            "La RAM utilisée, en haut à droite.",
+            &mut r.ram,
+        );
+        option(
+            ui,
+            "Images par seconde",
+            "La fluidité, en haut à droite.",
+            &mut r.images,
+        );
+    });
+}
+
+fn general(ui: &mut egui::Ui, r: &mut Reglages, recherches: &[String], actions: &mut Actions) {
+    bloc(ui, "Mises à jour", |ui| {
+        option(
+            ui,
+            "Mettre à jour Ondine toute seule",
+            "Au lancement, elle prend la dernière version publiée sur GitHub.",
+            &mut r.maj_auto,
+        );
+        mises_a_jour(ui, actions);
+    });
+    bloc(ui, "Historique de recherche", |ui| {
+        option(
+            ui,
+            "Retenir mes recherches",
+            "Seulement sur ce PC. Un clic sur une recherche la relance.",
+            &mut r.garder_recherches,
+        );
+        historique(ui, recherches, actions);
+    });
+    bloc(ui, "Tout remettre par défaut", |ui| {
+        aide(ui, "Tous les réglages de toutes les catégories.");
+        if pages::bouton_texte(ui, "Remettre par défaut", false) {
+            *r = Reglages::default();
+        }
+    });
+}
+
+/// Un bouton de catégorie : une icône et un nom.
+fn onglet(ui: &mut egui::Ui, largeur: f32, icone: Icone, nom: &str, choisi: bool) -> bool {
+    let police = titre(14.0);
+    let texte = ui
+        .painter()
+        .layout_no_wrap(nom.into(), police.clone(), TEXTE);
+    let (zone, reponse) = ui.allocate_exact_size(vec2(largeur, 42.0), Sense::click());
+    let reponse = reponse.on_hover_cursor(egui::CursorIcon::PointingHand);
+    reponse.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, choisi, nom));
+    let (fond, couleur) = if choisi {
+        (accent(), sur_accent())
+    } else {
+        (SURVOL, TEXTE)
+    };
+    ui.painter().rect_filled(zone, 12, fond);
+    if !choisi && (reponse.hovered() || reponse.has_focus()) {
+        ui.painter().rect_filled(zone, 12, SURVOL);
+    }
+    // L'icône et le nom, centrés ensemble.
+    let milieu = zone.center().y;
+    let debut = zone.center().x - (texte.size().x + 25.0) / 2.0;
+    dessiner_icone(ui, icone, pos2(debut + 7.0, milieu), 7.0, couleur);
+    let place = pos2(debut + 25.0, milieu);
+    ecrire(ui, place, Align::Min, nom, police, couleur);
+    reponse.clicked()
+}
+
+/// Un groupe de réglages, dans une carte.
+fn bloc(ui: &mut egui::Ui, nom: &str, contenu: impl FnOnce(&mut egui::Ui)) {
+    Frame::NONE
+        .fill(Color32::from_white_alpha(9))
+        .stroke(Stroke::new(1.0, filet()))
+        .corner_radius(CornerRadius::same(14))
+        .inner_margin(Margin::symmetric(18, 14))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(nom).font(titre(17.0)));
+            ui.add_space(4.0);
+            contenu(ui);
+        });
+    ui.add_space(8.0);
+}
+
+/// Des choix montrés en image.
+fn tuiles<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    valeur: &mut T,
+    possibles: &[(T, &str)],
+    apercu: fn(&egui::Ui, Rect, T),
+) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(12.0, 10.0);
+        for (possible, nom) in possibles {
+            let (zone, reponse) = ui.allocate_exact_size(vec2(148.0, 114.0), Sense::click());
+            let reponse = reponse.on_hover_cursor(egui::CursorIcon::PointingHand);
+            let choisi = valeur == possible;
+            reponse.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::RadioButton, true, choisi, *nom)
+            });
+            let image = zone.with_max_y(zone.top() + 86.0);
+            ui.painter()
+                .rect_filled(image, 10, Color32::from_rgb(20, 19, 22));
+            apercu(ui, image, *possible);
+            let tour = if choisi {
+                Stroke::new(2.0, accent())
+            } else if reponse.hovered() || reponse.has_focus() {
+                Stroke::new(1.5, DISCRET)
+            } else {
+                Stroke::new(1.0, RAIL)
+            };
+            ui.painter()
+                .rect_stroke(image, 10, tour, egui::StrokeKind::Inside);
+            let couleur = if choisi { TEXTE } else { DISCRET };
+            let place = pos2(zone.center().x, zone.bottom() - 13.0);
+            ecrire(ui, place, Align::Center, nom, titre(13.0), couleur);
+            if reponse.clicked() {
+                *valeur = *possible;
+            }
+        }
+    });
     ui.add_space(4.0);
+}
+
+/// Une petite fenêtre, avec la barre de lecture dans ce style.
+fn apercu_lecteur(ui: &egui::Ui, zone: Rect, style: StyleLecteur) {
+    let dessin = ui.painter();
+    let ligne = |x: f32, y: f32, l: f32| {
+        let place = Rect::from_min_size(zone.min + vec2(x, y), vec2(l, 4.0));
+        dessin.rect_filled(place, 2, SURVOL);
+    };
+    for i in 0..3 {
+        ligne(12.0, 14.0 + i as f32 * 11.0, 22.0);
+        ligne(46.0, 14.0 + i as f32 * 11.0, 60.0);
+    }
+    let haut = if style == StyleLecteur::Compact {
+        15.0
+    } else {
+        24.0
+    };
+    let (barre, arrondi) = if style.flottant() {
+        let bas = zone.shrink(8.0);
+        (bas.with_min_y(bas.bottom() - haut), CornerRadius::same(7))
+    } else {
+        let bas = zone.with_min_y(zone.bottom() - haut);
+        let coins = CornerRadius {
+            sw: 10,
+            se: 10,
+            ..CornerRadius::ZERO
+        };
+        (bas, coins)
+    };
+    dessin.rect_filled(barre, arrondi, RAIL);
+    let image = pos2(barre.left() + 12.0, barre.center().y);
+    let image = Rect::from_center_size(image, Vec2::splat(haut * 0.5));
+    dessin.rect_filled(image, 2, DISCRET);
+    let milieu = barre.center() - vec2(0.0, if style.centre() { 4.0 } else { 0.0 });
+    dessin.circle_filled(milieu, 4.0, TEXTE);
+    for cote in [-10.0, 10.0] {
+        dessin.circle_filled(milieu + vec2(cote, 0.0), 1.8, DISCRET);
+    }
+    let (gauche, droite, y) = if style.centre() {
+        (milieu.x - 26.0, milieu.x + 26.0, barre.bottom() - 6.0)
+    } else if style.flottant() {
+        (barre.left() + 7.0, barre.right() - 7.0, barre.top() + 2.5)
+    } else {
+        (barre.left(), barre.right(), barre.top())
+    };
+    let trait_ = |a: f32, b: f32, couleur| dessin.hline(a..=b, y, Stroke::new(2.0, couleur));
+    trait_(gauche, droite, DISCRET.gamma_multiply(0.5));
+    trait_(gauche, egui::lerp(gauche..=droite, 0.45), accent());
+}
+
+fn apercu_fond(ui: &egui::Ui, zone: Rect, style: StyleFond) {
+    let dedans = zone.shrink(2.0);
+    let couleur = |c: Color32, force: f32| Color32::from_rgb(20, 19, 22).lerp_to_gamma(c, force);
+    match style {
+        StyleFond::Pochette => {
+            // Des taches de plusieurs couleurs, comme une image très floue.
+            let [a, b, c, d] = [
+                accent(),
+                Color32::from_rgb(214, 120, 90),
+                Color32::from_rgb(70, 90, 170),
+                Color32::from_rgb(150, 80, 150),
+            ]
+            .map(|c| couleur(c, 0.6));
+            verre::quatre_coins(ui.painter(), dedans, [a, b, c, d]);
+        }
+        StyleFond::Couleur => {
+            let (haut, bas) = (couleur(accent(), 0.6), couleur(accent(), 0.12));
+            verre::quatre_coins(ui.painter(), dedans, [haut, haut, bas, bas]);
+        }
+        StyleFond::Uni => {}
+    }
+    for i in 0..3 {
+        let place = zone.min + vec2(16.0, 24.0 + i as f32 * 14.0);
+        let place = Rect::from_min_size(place, vec2(70.0 - i as f32 * 14.0, 5.0));
+        ui.painter().rect_filled(place, 2, RAIL);
+    }
 }
 
 fn aide(ui: &mut egui::Ui, texte: &str) {
@@ -446,7 +872,7 @@ fn ligne_curseur(
     unite: &str,
 ) {
     ui.horizontal(|ui| {
-        let (place, _) = ui.allocate_exact_size(vec2(66.0, 24.0), Sense::hover());
+        let (place, _) = ui.allocate_exact_size(vec2(72.0, 24.0), Sense::hover());
         let police = FontId::proportional(14.0);
         ecrire(
             ui,
@@ -653,7 +1079,7 @@ fn couleurs(ui: &mut egui::Ui, r: &mut Reglages) {
 
 /// Une option avec son interrupteur. Toute la ligne est cliquable.
 fn option(ui: &mut egui::Ui, nom: &str, aide: &str, valeur: &mut bool) {
-    let largeur = ui.available_width().min(560.0);
+    let largeur = ui.available_width();
     // Dans une petite fenêtre, l'explication passe sur deux lignes.
     let petite = FontId::proportional(12.0);
     let explication = ui.painter().layout(
@@ -735,6 +1161,36 @@ fn ordre(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colonnes_reduites() {
+        let voulues = [246.0, 300.0];
+        assert_eq!(largeurs(voulues, [false, false], 1240.0), voulues);
+        assert_eq!(largeurs(voulues, [true, false], 1240.0), [REDUITE, 300.0]);
+        assert_eq!(largeurs(voulues, [true, true], 960.0), [REDUITE, REDUITE]);
+        // Réduire l'une rend de la place à l'autre, dans une petite fenêtre.
+        assert!(largeurs(voulues, [false, false], 800.0)[1] < 300.0);
+        assert_eq!(largeurs(voulues, [true, false], 800.0)[1], 300.0);
+    }
+
+    #[test]
+    fn lecteur_dans_sa_place() {
+        for style in [
+            StyleLecteur::Classique,
+            StyleLecteur::Flottant,
+            StyleLecteur::Centre,
+            StyleLecteur::FlottantCentre,
+            StyleLecteur::Compact,
+        ] {
+            for largeur in [960.0, 1240.0, 2560.0] {
+                let place = Rect::from_min_size(pos2(0.0, 600.0), vec2(largeur, style.hauteur()));
+                assert!(place.contains_rect(style.cadre(place)));
+                let ligne = style.progression(place);
+                assert!(place.contains_rect(ligne), "{style:?} {ligne:?}");
+                assert!(ligne.width() > 130.0);
+            }
+        }
+    }
 
     #[test]
     fn ordre_repare() {

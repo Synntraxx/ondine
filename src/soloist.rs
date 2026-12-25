@@ -329,7 +329,11 @@ impl Client {
     }
 
     pub fn envoyer(&self, nom: &str) {
-        self.envoyer_json(json!({ "type": "command", "command": nom }));
+        let commande = json!({ "type": "command", "command": nom });
+        // En démo, personne ne répond : on montre au moins la pause.
+        if self.commandes.send(commande).is_err() && matches!(nom, "play" | "pause") {
+            self.etat.lock().unwrap().en_lecture = nom == "play";
+        }
     }
 
     /// Lance un morceau ou un album à partir de son URI Spotify.

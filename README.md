@@ -24,15 +24,21 @@
 - **La recherche** retient tes derniers mots et les titres que tu as lancés depuis elle.
 - **La double sortie** : la même musique dans ton casque et sur une enceinte.
 - **Un spectre animé** qui suit vraiment le son.
-- **Ton style** : couleur (la tienne ou celle de la pochette), police, forme du spectre, taille des colonnes, thème ultra léger.
+- **Ton style** : couleur, fond, police, cinq barres de lecture, forme du spectre, colonnes à réduire.
+- **La barre des tâches** : précédent, pause et suivant sous la miniature d'Ondine.
+- **Les économies** : Ondine arrête de dessiner quand on ne la voit pas, et un mode ultra léger existe.
 
 | Titres aimés | Artiste |
 |---|---|
 | ![Liste des titres aimés, avec recherche et tri](captures/aimes.png) | ![Page d'un artiste avec sa discographie](captures/artiste.png) |
 | **Plein écran** | **Réglages** |
-| ![Vue plein écran avec le spectre](captures/lecture.png) | ![Réglages : couleur, police et spectre](captures/reglages.png) |
+| ![Vue plein écran avec le spectre](captures/lecture.png) | ![Réglages : choix du style de la barre de lecture](captures/reglages.png) |
 | **Recherche** | **Double sortie** |
 | ![Derniers titres lancés et derniers mots cherchés](captures/recherche.png) | ![Choix du deuxième appareil, de son volume et de son retard](captures/double.png) |
+
+**Lecteur flottant et colonnes réduites**
+
+<img src="captures/reduit.png" width="850" alt="Titres aimés avec le lecteur flottant et les deux colonnes réduites">
 
 ## Installer
 
@@ -56,7 +62,7 @@ téléchargé ici, clique sur « Informations complémentaires », puis « Exéc
 
 **Mettre à jour :** à partir de la version 0.3, Ondine le fait toute seule. Au lancement, elle
 télécharge la dernière version publiée ici, la vérifie et te propose de relancer. Ça se coupe dans
-**Réglages > Mises à jour**. Avec une version plus ancienne, lance le nouvel installateur et clique
+**Réglages > Général**. Avec une version plus ancienne, lance le nouvel installateur et clique
 sur **Mettre à jour**. Dans les deux cas, tes clés, tes réglages et ta connexion sont gardés.
 
 ## Tes clés et tes données
@@ -114,6 +120,9 @@ cargo test
 | `src/spectre.rs` | Analyse du son pour le spectre |
 | `src/double.rs` | Double sortie |
 | `src/reglages.rs` | Page des réglages |
+| `src/barre_taches.rs` | Boutons dans la barre des tâches |
+| `src/visibilite.rs` | Mise en veille quand Ondine est cachée |
+| `src/vol.rs` | Animation des pochettes |
 | `src/installation.rs` | Installation et mise à jour |
 | `src/maj.rs` | Mise à jour automatique |
 
@@ -124,7 +133,7 @@ C'est un problème connu, surtout avec des titres jamais écoutés : la suite n'
 exacte n'est pas connue. Attends un peu ou lance un autre titre.
 
 **La double sortie ne joue pas, ou fait un écho.**
-Le deuxième appareil se choisit dans **Réglages > Double sortie**. S'il est réservé par un autre
+Le deuxième appareil se choisit dans **Réglages > Son**, ou avec le bouton aux deux enceintes. S'il est réservé par un autre
 logiciel, Ondine le dit. Pour l'écho, mets l'appareil Bluetooth en sortie de Windows, puis monte le
 retard dans Ondine.
 

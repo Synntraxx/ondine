@@ -3,6 +3,7 @@
 // Pas de fenêtre de terminal pour la version installée ; elle reste avec `cargo run`.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod barre_taches;
 mod compte;
 mod defilement;
 mod double;
@@ -23,6 +24,8 @@ mod soloist;
 mod spectre;
 mod stockage;
 mod verre;
+mod visibilite;
+mod vol;
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -49,7 +52,7 @@ const SURVOL: Color32 = Color32::from_rgba_premultiplied(26, 26, 26, 26);
 const RAIL: Color32 = Color32::from_rgba_premultiplied(58, 58, 58, 58);
 const FILET: Color32 = Color32::from_rgba_premultiplied(34, 34, 34, 34);
 const MENU: Color32 = Color32::from_rgb(34, 31, 35);
-const HAUTEUR_BARRE: f32 = 88.0;
+
 /// Rythme des animations, vers 60 images/s. En dessous de 17 ms, egui redessine aussi vite que l'écran le permet.
 const IMAGE: Duration = Duration::from_millis(17);
 const TEXTE: Color32 = Color32::from_rgb(245, 241, 238);
@@ -116,6 +119,9 @@ struct Ondine {
     maj_plus_tard: bool,
     memoire: Arc<AtomicU64>,
     mesures: Mesures,
+    boutons_taches: barre_taches::Boutons,
+    /// Pochettes en route vers les titres aimés ou une playlist.
+    vols: Vec<vol::Vol>,
 }
 
 /// Les titres aimés lancés depuis Ondine. Spotify n'y voit qu'une suite de morceaux, sans nom :
@@ -177,7 +183,13 @@ impl Ondine {
         };
         // Pratique pour travailler sur une page précise : --demo --aimes ou --demo --artiste
         let option = |nom: &str| demo && std::env::args().any(|a| a == nom);
-        let page = if option("--aimes") {
+        // Le fond d'abord : c'est lui qui trouve la fenêtre, utile aux deux suivants.
+        let fond = verre::Fond::new(cc);
+        let boutons_taches = barre_taches::Boutons::preparer(&client, &cc.egui_ctx);
+        visibilite::surveiller(cc.egui_ctx.clone());
+        let page = if option("--reglages") {
+            Page::Reglages
+        } else if option("--aimes") {
             client.etat.lock().unwrap().contexte = "demo:collection".into();
             Page::Aimes
         } else if option("--artiste") {
@@ -204,7 +216,7 @@ impl Ondine {
             // Pour travailler sur cette vue sans occuper l'écran : --demo --plein
             plein_ecran: option("--plein"),
             agrandie_avant: false,
-            fond: verre::Fond::new(cc),
+            fond,
             recherche: String::new(),
             frappe: None,
             client_id,
@@ -227,6 +239,8 @@ impl Ondine {
             maj_plus_tard: false,
             memoire,
             mesures: Mesures::new(),
+            boutons_taches,
+            vols: Vec::new(),
         }
     }
 
@@ -238,23 +252,44 @@ impl Ondine {
         donnees: &Donnees,
         actions: &mut Actions,
     ) {
-        let tout = ui.max_rect();
-        let place_spectre = reglages::actuels().spectre_place;
+        let r = reglages::actuels();
+        let style = r.lecteur;
+        let ligne = style.progression(ui.max_rect());
+        let tout = style.cadre(ui.max_rect());
+        let place_spectre = r.spectre_place;
         if place_spectre == ondes::Place::Entier {
-            // Derrière tout le reste.
-            self.dessiner_spectre(ui, tout.with_min_y(tout.top() + 8.0), true);
+            // Derrière tout le reste, sans toucher les coins ronds.
+            let cote = if style.flottant() { 16.0 } else { 0.0 };
+            let place = tout.with_min_y(tout.top() + 8.0).shrink2(vec2(cote, 0.0));
+            self.dessiner_spectre(ui, place, true);
         }
         let position = self.position(etat);
-        let zone = Rect::from_min_max(tout.min + vec2(22.0, 8.0), tout.max - vec2(26.0, 2.0));
+        // De la place en haut pour la ligne de progression, sauf si elle est au milieu.
+        let haut = match (style.centre(), style.flottant()) {
+            (true, _) => 2.0,
+            (_, true) => 13.0,
+            _ => 8.0,
+        };
+        let zone = Rect::from_min_max(tout.min + vec2(22.0, haut), tout.max - vec2(26.0, 2.0));
 
         let gauche = zone.with_max_x(zone.left() + (zone.width() * 0.32).min(360.0));
         let droite = zone.with_min_x(zone.right() - (zone.width() * 0.34).min(400.0));
-        let centre = Rect::from_center_size(zone.center(), vec2(228.0, 48.0));
+        let milieu = if style.centre() {
+            pos2(tout.center().x, ligne.top() - 32.0)
+        } else {
+            zone.center()
+        };
+        let centre = Rect::from_center_size(milieu, vec2(228.0, 48.0));
 
         if let Some(morceau) = &etat.morceau {
+            let cote = if style == reglages::StyleLecteur::Compact {
+                42.0
+            } else {
+                52.0
+            };
             let image = Rect::from_min_size(
-                pos2(gauche.left(), gauche.center().y - 26.0),
-                Vec2::splat(52.0),
+                pos2(gauche.left(), gauche.center().y - cote / 2.0),
+                Vec2::splat(cote),
             );
             // Posé avant le cœur, qui garde ainsi la priorité sur les clics.
             let id = egui::Id::unique("morceau en cours");
@@ -301,6 +336,18 @@ impl Ondine {
             "Titre bloqué".to_string()
         } else if etat.charge(maintenant_ms()) {
             "Chargement…".to_string()
+        } else if style.centre() {
+            // De chaque côté de la ligne, plutôt qu'à droite.
+            let y = ligne.top() + 1.5;
+            let police = FontId::proportional(12.0);
+            for (x, cote, valeur) in [
+                (ligne.left() - 10.0, Align::Max, position),
+                (ligne.right() + 10.0, Align::Min, duree),
+            ] {
+                let police = police.clone();
+                ecrire(ui, pos2(x, y), cote, &minutes(valeur), police, DISCRET);
+            }
+            String::new()
         } else {
             format!("{} / {}", minutes(position), minutes(duree))
         };
@@ -402,7 +449,7 @@ impl Ondine {
     }
 
     /// Barre de progression, sur toute la largeur. Renvoie la position affichée.
-    fn progression(&mut self, ui: &egui::Ui, etat: &Etat, zone: Rect) -> u64 {
+    fn progression(&mut self, ui: &egui::Ui, etat: &Etat, zone: Rect, arrondi: u8) -> u64 {
         let duree = etat.morceau.as_ref().map_or(0, |m| m.duree_ms);
         let id = egui::Id::unique("progression");
         // Bien plus haute que la ligne dessinée : pas besoin de viser au pixel près.
@@ -430,9 +477,9 @@ impl Ondine {
         let x = zone.left() + part.min(1.0) * zone.width();
         let actif = duree > 0 && (reponse.hovered() || reponse.dragged());
         let ligne = zone.with_max_y(zone.top() + if actif { 6.0 } else { 3.0 });
-        ui.painter().rect_filled(ligne, 0, RAIL);
+        ui.painter().rect_filled(ligne, arrondi, RAIL);
         ui.painter()
-            .rect_filled(ligne.with_max_x(x), 0, self.fond.couleur());
+            .rect_filled(ligne.with_max_x(x), arrondi, self.fond.couleur());
         if actif {
             // La boule est centrée sur la ligne, et dépasse donc un peu au-dessus de la barre.
             let x = x.clamp(zone.left() + 6.0, zone.right() - 6.0);
@@ -455,7 +502,9 @@ impl Ondine {
     /// Met à jour les hauteurs du spectre, une fois par image.
     fn suivre_spectre(&mut self, ui: &egui::Ui, etat: &Etat) {
         let r = reglages::actuels();
-        let visible = !r.leger && (r.spectre_place != ondes::Place::Cache || r.mini_spectre);
+        let visible = !r.leger
+            && !visibilite::endormie()
+            && (r.spectre_place != ondes::Place::Cache || r.mini_spectre);
         let (temps, dt) = ui.input(|i| (i.time, i.stable_dt.min(0.1)));
         // S'il ne se voit nulle part, le son n'est plus écouté du tout.
         self.niveaux = *self.spectre.animer(etat.en_lecture && visible, temps, dt);
@@ -610,6 +659,18 @@ impl Ondine {
                 | Action::JouerTrouve(_)
         ) {
             self.aimes_lances = None;
+        }
+        let r = reglages::actuels();
+        if connecte && r.animations && !r.leger {
+            let vol = match &action {
+                Action::Aimer(Objet::Morceau(m), true) => vol::preparer(ctx, m, "aimes"),
+                Action::AjouterA(Some(playlist), m) => vol::preparer(ctx, m, &playlist.id),
+                _ => None,
+            };
+            if vol.is_some() {
+                self.vols.extend(vol);
+                ctx.request_repaint();
+            }
         }
         match action {
             Action::Ouvrir(page) => {
@@ -910,8 +971,22 @@ impl eframe::App for Ondine {
         [0.0; 4]
     }
 
+    /// Appelée même quand la fenêtre est réduite, contrairement à `ui`.
+    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let (en_lecture, morceau) = {
+            let etat = self.client.etat.lock().unwrap();
+            (etat.en_lecture, etat.morceau.is_some())
+        };
+        self.boutons_taches.suivre(en_lecture, morceau);
+        if visibilite::endormie() {
+            // Le son n'est plus écouté : `ui`, qui le fait d'habitude, ne tourne peut-être pas.
+            self.spectre.animer(false, 0.0, 0.0);
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.mesures.image(&self.spectre);
+        vol::nouvelle_image();
         let etat = self.client.etat.lock().unwrap().clone();
         if etat.contexte != self.contexte {
             self.contexte = etat.contexte.clone();
@@ -940,8 +1015,9 @@ impl eframe::App for Ondine {
                 .envoyer(if etat.en_lecture { "pause" } else { "play" });
         }
         // Pendant la lecture, on redessine en continu, que la souris soit sur Ondine ou non.
+        // Sauf si on ne la voit pas : `visibilite` la réveillera.
         let reduite = ui.input(|i| i.viewport().minimized.unwrap_or(false));
-        if etat.en_lecture && !reduite {
+        if etat.en_lecture && !reduite && !visibilite::endormie() {
             // En version légère, juste de quoi faire avancer le temps.
             let rythme = if reglages::leger() {
                 Duration::from_millis(500)
@@ -970,7 +1046,8 @@ impl eframe::App for Ondine {
 
         let pochette = etat.morceau.as_ref().and_then(|m| m.vignette.as_deref());
         if self.plein_ecran {
-            self.fond.dessiner(ui, pochette, 0.0);
+            self.vols.clear();
+            self.fond.dessiner(ui, pochette, None);
             self.vue_plein_ecran(ui, &etat, &donnees, &mut actions);
             drop(donnees);
             // Ouvrir une page, un artiste par exemple, ramène à la fenêtre normale.
@@ -982,7 +1059,11 @@ impl eframe::App for Ondine {
             }
             return;
         }
-        self.fond.dessiner(ui, pochette, HAUTEUR_BARRE);
+        let style = reglages::actuels().lecteur;
+        let fenetre = ui.max_rect();
+        let place = fenetre.with_min_y(fenetre.bottom() - style.hauteur());
+        let lecteur = (style.cadre(place), style.arrondi());
+        self.fond.dessiner(ui, pochette, Some(lecteur));
 
         // Aucun cadre : tout est posé directement sur le verre.
         let marges = |gauche: i8, droite: i8, haut: i8, bas: i8| {
@@ -997,7 +1078,7 @@ impl eframe::App for Ondine {
         let barre = egui::Panel::bottom("lecture")
             .resizable(false)
             .show_separator_line(false)
-            .exact_size(HAUTEUR_BARRE)
+            .exact_size(style.hauteur())
             .frame(Frame::NONE)
             .show(ui, |ui| {
                 self.barre_lecture(ui, &etat, &donnees, &mut actions)
@@ -1007,13 +1088,29 @@ impl eframe::App for Ondine {
         let ecran = ui.max_rect();
         let reglages = reglages::actuels();
         let [largeur_gauche, largeur_droite] = reglages::colonnes(ecran.width());
+        let [gauche_reduite, droite_reduite] = reglages.reduites;
         let menu = egui::Panel::left("bibliotheque")
             .resizable(false)
             .show_separator_line(false)
             .exact_size(largeur_gauche)
-            .frame(marges(22, 4, 0, 0))
+            .frame(if gauche_reduite {
+                Frame::NONE
+            } else {
+                marges(22, 4, 0, 0)
+            })
             .show(ui, |ui| {
-                if pages::bibliotheque(
+                if gauche_reduite {
+                    let aimes = aimes_en_cours(&etat, self.aimes_lances.as_ref());
+                    pages::bibliotheque_reduite(
+                        ui,
+                        &self.page,
+                        aimes,
+                        &etat,
+                        &self.niveaux,
+                        &donnees,
+                        &mut actions,
+                    );
+                } else if pages::bibliotheque(
                     ui,
                     &self.page,
                     &mut self.recherche,
@@ -1063,10 +1160,32 @@ impl eframe::App for Ondine {
             .resizable(false)
             .show_separator_line(false)
             .exact_size(largeur_droite)
-            .frame(marges(24, 6, 6, 0))
-            .show(ui, |ui| match &self.page {
-                Page::Artiste(a) => pages::discographie(ui, a, &donnees, &mut actions),
-                _ => en_cours(ui, &etat, &donnees, &mut actions),
+            .frame(if droite_reduite {
+                Frame::NONE
+            } else {
+                marges(24, 6, 6, 0)
+            })
+            .show(ui, |ui| {
+                let zone = ui.max_rect();
+                let coin = if droite_reduite {
+                    pos2(zone.center().x, zone.top() + 20.0)
+                } else {
+                    pos2(zone.right() - 26.0, zone.top() + 14.0)
+                };
+                pages::bouton_volet(ui, coin, false, droite_reduite);
+                if droite_reduite {
+                    ui.add_space(42.0);
+                }
+                match (&self.page, droite_reduite) {
+                    (Page::Artiste(a), false) => {
+                        pages::discographie(ui, a, &donnees, &mut actions);
+                    }
+                    (Page::Artiste(a), true) => {
+                        pages::discographie_reduite(ui, a, &donnees, &mut actions);
+                    }
+                    (_, false) => en_cours(ui, &etat, &donnees, &mut actions),
+                    (_, true) => en_cours_reduit(ui, &etat, &donnees, &mut actions),
+                }
             })
             .response
             .rect;
@@ -1085,7 +1204,10 @@ impl eframe::App for Ondine {
         self.confirmer_suppression(ui, &donnees, &mut actions);
 
         // Posée en dernier : elle passe devant les listes, même un peu au-dessus de la ligne.
-        self.progression(ui, &etat, barre.with_max_y(barre.top() + 14.0));
+        let ligne = style.progression(barre);
+        let pleine = !style.flottant() && !style.centre();
+        self.progression(ui, &etat, ligne, if pleine { 0 } else { 2 });
+        vol::dessiner(ui, &mut self.vols);
 
         // On libère les données avant d'agir : les actions en ont besoin aussi.
         drop(donnees);
@@ -1098,7 +1220,15 @@ impl eframe::App for Ondine {
 
 /// Les traits entre les colonnes : on les tire pour changer la largeur, un double-clic la remet.
 fn poignees_colonnes(ui: &egui::Ui, ecran: Rect, gauche: f32, droite: f32) {
-    for (nom, x) in [("gauche", gauche), ("droite", droite)] {
+    let reduites = reglages::actuels().reduites;
+    for ((nom, x), reduite) in [("gauche", gauche), ("droite", droite)]
+        .into_iter()
+        .zip(reduites)
+    {
+        // Une colonne réduite a une taille fixe : son bouton la rouvre.
+        if reduite {
+            continue;
+        }
         let zone = Rect::from_x_y_ranges(x - 4.0..=x + 4.0, ecran.y_range());
         let id = egui::Id::unique("trait des colonnes").with(nom);
         let reponse = ui
@@ -1192,6 +1322,31 @@ fn curseur(
 }
 
 /// Panneau de droite : le morceau en cours, en grand.
+/// La colonne de droite réduite : la pochette en cours, puis celles des titres à suivre.
+fn en_cours_reduit(ui: &mut egui::Ui, etat: &Etat, donnees: &Donnees, actions: &mut Actions) {
+    let Some(morceau) = &etat.morceau else {
+        return;
+    };
+    let nom = |m: &Morceau| format!("{}\n{}", m.titre, m.artistes);
+    pages::defiler_reduite(ui, "file réduite", |ui| {
+        let (place, reponse) = pages::case_reduite(ui, &nom(morceau), true);
+        peindre_pochette(ui, morceau.vignette.as_deref(), place, 6);
+        menus::morceau(&reponse, morceau, None, donnees, actions);
+        ui.add_space(8.0);
+        for morceau in &etat.file {
+            let (place, reponse) = pages::case_reduite(ui, &nom(morceau), false);
+            if !ui.is_rect_visible(place) {
+                continue;
+            }
+            peindre_pochette(ui, morceau.vignette.as_deref(), place, 6);
+            if reponse.clicked() && !morceau.uri.is_empty() {
+                actions.push(Action::Jouer(morceau.uri.clone()));
+            }
+            menus::morceau(&reponse, morceau, None, donnees, actions);
+        }
+    });
+}
+
 fn en_cours(ui: &mut egui::Ui, etat: &Etat, donnees: &Donnees, actions: &mut Actions) {
     let entete = if etat.en_lecture {
         "En lecture"
@@ -1579,6 +1734,16 @@ fn deux_lignes(ui: &mut egui::Ui, zone: Rect, haut: &str, bas: &str, couleur: Co
 }
 
 fn peindre_pochette(ui: &egui::Ui, url: Option<&str>, zone: Rect, arrondi: u8) {
+    if let Some(url) = url
+        && ui.is_rect_visible(zone)
+    {
+        vol::pochette(url, zone);
+    }
+    dessiner_pochette(ui, url, zone, arrondi, zone.width());
+}
+
+/// `cote` : taille de l'image à demander, si ce n'est pas celle de la zone.
+fn dessiner_pochette(ui: &egui::Ui, url: Option<&str>, zone: Rect, arrondi: u8, cote_image: f32) {
     // Disque dessiné, visible sans pochette ou pendant son chargement.
     let dessin = ui.painter();
     let (centre, cote) = (zone.center(), zone.width());
@@ -1587,7 +1752,7 @@ fn peindre_pochette(ui: &egui::Ui, url: Option<&str>, zone: Rect, arrondi: u8) {
     dessin.circle_filled(centre, cote * 0.12, accent());
     dessin.circle_filled(centre, cote * 0.03, NOIR);
     let Some(url) = url else { return };
-    match images::obtenir(ui.ctx(), url, zone.width()) {
+    match images::obtenir(ui.ctx(), url, cote_image) {
         images::Etat::Attente => squelette(ui, zone, arrondi),
         images::Etat::Prete(texture) => Image::from_texture((texture, zone.size()))
             .corner_radius(CornerRadius::same(arrondi))
@@ -1648,6 +1813,9 @@ enum Icone {
     Plus,
     /// Lignes et un plus : la file d'attente.
     File,
+    /// Une fenêtre et sa colonne, à gauche (vrai) ou à droite (faux).
+    Volet(bool),
+    Eclair,
     Lien,
 }
 
@@ -1755,6 +1923,21 @@ fn dessiner_icone(ui: &egui::Ui, icone: Icone, c: Pos2, r: f32, couleur: Color32
             let derriere = [(-0.6, -0.75), (-1.1, -0.75), (-1.1, 0.75), (-0.6, 0.75)];
             let tour = derriere.map(|(x, y)| point(x, y)).to_vec();
             dessin.add(Shape::line(tour, fin));
+        }
+        Icone::Volet(a_gauche) => {
+            let fin = Stroke::new(1.5, couleur);
+            let cadre = Rect::from_center_size(c, vec2(r * 2.2, r * 1.8));
+            dessin.rect_stroke(cadre, 3, fin, egui::StrokeKind::Middle);
+            let sens = if a_gauche { -1.0 } else { 1.0 };
+            dessin.line_segment([point(sens * 0.35, -0.9), point(sens * 0.35, 0.9)], fin);
+        }
+        Icone::Eclair => {
+            // Deux triangles qui se croisent.
+            for sens in [1.0, -1.0] {
+                let coins = [(0.45, -1.1), (-0.7, 0.2), (0.15, 0.2)];
+                let coins = coins.map(|(x, y)| point(x * sens, y * sens)).to_vec();
+                dessin.add(Shape::convex_polygon(coins, couleur, Stroke::NONE));
+            }
         }
         Icone::Horloge => {
             dessin.circle_stroke(c, r, trait_);

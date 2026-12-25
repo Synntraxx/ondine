@@ -101,9 +101,12 @@ pub fn bibliotheque(
     let zone = ui.max_rect();
     let reglages = reglages::actuels();
     // Sans le logo, tout remonte.
-    let hauteur = if reglages.logo { 64.0 } else { 14.0 };
+    let hauteur = if reglages.logo { 64.0 } else { 46.0 };
     let haut = Rect::from_min_size(zone.min, vec2(zone.width(), hauteur));
     fenetre::poignee(ui, haut, "logo");
+    vol::colonne(zone);
+    let coin = pos2(haut.right() - 26.0, haut.center().y);
+    bouton_volet(ui, coin, true, false);
     if reglages.logo {
         let place = haut.left_center();
         ecrire(ui, place, Align::Min, "Ondine", titre(23.0), accent());
@@ -129,16 +132,14 @@ pub fn bibliotheque(
                 .filter(|cle| !reglages.menu_cache.contains(cle));
             rubrique(ui, "Menu");
             for cle in visibles {
-                let (icone, cible) = match cle.as_str() {
-                    "accueil" => (Icone::Accueil, Page::Accueil),
-                    "aimes" if connecte => (Icone::Coeur(false), Page::Aimes),
-                    "albums" if connecte => (Icone::Disque, Page::Albums),
-                    "compte" => (Icone::Compte, Page::Compte),
-                    "reglages" => (Icone::Reglages, Page::Reglages),
-                    _ => continue,
+                let Some((icone, cible)) = entree_menu(cle, connecte) else {
+                    continue;
                 };
                 let ecoutee = cible == Page::Aimes && aimes_en_cours && reglages.mini_spectre;
                 let (clic, place) = lien(ui, icone, cible.nom(), *page == cible);
+                if cible == Page::Aimes {
+                    vol::cible("aimes", place.with_max_x(place.left() + 16.0));
+                }
                 if ecoutee {
                     mini_spectre(ui, place, niveaux);
                 }
@@ -152,6 +153,153 @@ pub fn bibliotheque(
         })
     });
     change
+}
+
+/// Clé qui demande de placer le curseur dans la recherche.
+const VISER_RECHERCHE: &str = "viser la recherche";
+
+/// Le bouton qui réduit une colonne, ou la rouvre.
+pub fn bouton_volet(ui: &mut egui::Ui, centre: Pos2, a_gauche: bool, reduite: bool) {
+    let place = Rect::from_center_size(centre, Vec2::splat(32.0));
+    let mut ui = ui.new_child(
+        UiBuilder::new()
+            .id_salt(("volet", a_gauche))
+            .max_rect(place),
+    );
+    let aide = if reduite {
+        "Agrandir la colonne"
+    } else {
+        "Réduire la colonne"
+    };
+    if bouton(&mut ui, Icone::Volet(a_gauche), 32.0, None, DISCRET, aide) {
+        reglages::replier(a_gauche, !reduite);
+        ui.ctx().request_repaint();
+    }
+}
+
+/// Une case d'une colonne réduite. Le nom s'affiche quand la souris reste dessus.
+pub fn case_reduite(ui: &mut egui::Ui, nom: &str, choisie: bool) -> (Rect, egui::Response) {
+    let taille = vec2(ui.available_width(), 52.0);
+    let (zone, reponse) = ui.allocate_exact_size(taille, Sense::click());
+    let carre = Rect::from_center_size(zone.center(), Vec2::splat(50.0));
+    reponse.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, nom));
+    if choisie || reponse.hovered() || reponse.has_focus() || reponse.context_menu_opened() {
+        ui.painter().rect_filled(carre, ARRONDI, SURVOL);
+    }
+    let reponse = reponse
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(nom);
+    (carre.shrink(5.0), reponse)
+}
+
+/// Défilement d'une colonne réduite : trop étroite pour une barre, la molette suffit.
+pub fn defiler_reduite(ui: &mut egui::Ui, cle: &str, contenu: impl FnOnce(&mut egui::Ui)) {
+    ScrollArea::vertical()
+        .id_salt(cle)
+        .auto_shrink(false)
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            contenu(ui);
+            ui.add_space(defilement::MARGE_BASSE);
+        });
+}
+
+/// La colonne de gauche réduite : les icônes du menu et les pochettes des playlists.
+pub fn bibliotheque_reduite(
+    ui: &mut egui::Ui,
+    page: &Page,
+    aimes_en_cours: bool,
+    etat: &Etat,
+    niveaux: &Niveaux,
+    donnees: &Donnees,
+    actions: &mut Actions,
+) {
+    let zone = ui.max_rect();
+    let reglages = reglages::actuels();
+    let haut = zone.with_max_y(zone.top() + 64.0);
+    fenetre::poignee(ui, haut, "logo");
+    vol::colonne(zone);
+    bouton_volet(ui, haut.center(), true, true);
+    ui.add_space(64.0);
+    let connecte = donnees.connexion == Connexion::Connecte;
+    // La playlist écoutée : ses petites barres, posées sur l'image.
+    let ecoute = |ui: &egui::Ui, zone: Rect| {
+        ui.painter()
+            .rect_filled(zone, 6, Color32::from_black_alpha(150));
+        let barres = Rect::from_center_size(zone.center(), Vec2::splat(16.0));
+        let niveaux = (!reglages.leger).then_some(niveaux);
+        ondes::mini(ui, barres, niveaux, accent());
+    };
+    defiler_reduite(ui, "colonne réduite", |ui| {
+        let (place, reponse) = case_reduite(ui, "Rechercher", *page == Page::Recherche);
+        dessiner_icone(ui, Icone::Loupe, place.center(), 7.5, TEXTE);
+        let raccourci = |i: &mut egui::InputState| i.consume_key(egui::Modifiers::CTRL, Key::F);
+        if reponse.clicked() || ui.input_mut(raccourci) {
+            reglages::replier(true, false);
+            ui.data_mut(|d| d.insert_temp(egui::Id::unique(VISER_RECHERCHE), true));
+            ui.ctx().request_repaint();
+        }
+        let visibles = reglages
+            .menu
+            .iter()
+            .filter(|cle| !reglages.menu_cache.contains(cle));
+        for cle in visibles {
+            let Some((icone, cible)) = entree_menu(cle, connecte) else {
+                continue;
+            };
+            let choisie = *page == cible;
+            let (place, reponse) = case_reduite(ui, cible.nom(), choisie);
+            let couleur = if choisie { TEXTE } else { DISCRET };
+            if cible == Page::Aimes {
+                vol::cible("aimes", place);
+            }
+            if cible == Page::Aimes && aimes_en_cours && reglages.mini_spectre {
+                ecoute(ui, place);
+            } else {
+                dessiner_icone(ui, icone, place.center(), 7.5, couleur);
+            }
+            if reponse.clicked() {
+                actions.push(Action::Ouvrir(cible));
+            }
+        }
+        if !connecte {
+            return;
+        }
+        let (trait_, _) = ui.allocate_exact_size(vec2(zone.width(), 13.0), Sense::hover());
+        let x = trait_.center().x;
+        let ligne = Stroke::new(1.0, filet());
+        ui.painter()
+            .hline(x - 14.0..=x + 14.0, trait_.center().y, ligne);
+        for playlist in &donnees.playlists {
+            let choisie = matches!(page, Page::Playlist(p) if p.id == playlist.id);
+            let (place, reponse) = case_reduite(ui, &playlist.nom, choisie);
+            vol::cible(&playlist.id, place);
+            if !ui.is_rect_visible(place) {
+                continue;
+            }
+            peindre_pochette(ui, playlist.image.as_deref(), place, 6);
+            if reglages.mini_spectre && etat.contexte == playlist.uri && etat.morceau.is_some() {
+                ecoute(ui, place);
+            }
+            if reponse.clicked() {
+                actions.push(Action::Ouvrir(Page::Playlist(playlist.clone())));
+            }
+            menus::collection(&reponse, playlist, Page::Playlist, donnees, actions);
+        }
+    });
+}
+
+/// Icône et page d'une entrée du menu. Rien si elle demande d'être connecté.
+fn entree_menu(cle: &str, connecte: bool) -> Option<(Icone, Page)> {
+    Some(match cle {
+        "accueil" => (Icone::Accueil, Page::Accueil),
+        "aimes" if connecte => (Icone::Coeur(false), Page::Aimes),
+        "albums" if connecte => (Icone::Disque, Page::Albums),
+        "compte" => (Icone::Compte, Page::Compte),
+        "reglages" => (Icone::Reglages, Page::Reglages),
+        _ => return None,
+    })
 }
 
 fn playlists(
@@ -174,6 +322,8 @@ fn playlists(
     let avec_spectre = reglages::actuels().mini_spectre;
     for playlist in &donnees.playlists {
         let place = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), HAUTEUR));
+        let image = Rect::from_min_size(place.min + vec2(0.0, 6.0), Vec2::splat(HAUTEUR - 12.0));
+        vol::cible(&playlist.id, image);
         if !ui.is_rect_visible(place) {
             // Hors de l'écran : on garde sa place, sans la dessiner ni charger son image.
             ui.allocate_space(place.size());
@@ -238,7 +388,9 @@ fn champ_recherche(
         zone.max - vec2(defilement::gouttiere(ui, "colonne"), 0.0),
     );
     let reponse = champ(ui, zone, texte, "Rechercher…");
-    if ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, Key::F)) {
+    // Ctrl + F, ou la loupe de la colonne réduite.
+    let demande = ui.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(VISER_RECHERCHE)));
+    if demande.is_some() || ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, Key::F)) {
         reponse.request_focus();
     }
 
@@ -263,7 +415,7 @@ fn champ_recherche(
             .corner_radius(CornerRadius::same(14))
             .inner_margin(Margin::same(8));
         // Jusqu'à la barre de lecture, pas plus bas.
-        let bas = ui.ctx().content_rect().bottom() - HAUTEUR_BARRE - 12.0;
+        let bas = ui.ctx().content_rect().bottom() - reglages::actuels().lecteur.hauteur() - 12.0;
         let place = bas - zone.bottom() - 6.0 - 18.0;
         let liste = egui::Area::new(id)
             .order(egui::Order::Foreground)
@@ -1008,6 +1160,31 @@ pub fn discographie(
                 menus::collection(&reponse, album, Page::Album, donnees, actions);
             }
         })
+    });
+}
+
+/// La discographie dans la colonne réduite : les pochettes seulement.
+pub fn discographie_reduite(
+    ui: &mut egui::Ui,
+    artiste: &Collection,
+    donnees: &Donnees,
+    actions: &mut Actions,
+) {
+    let Some(fiche) = donnees.artistes.get(&artiste.id) else {
+        return;
+    };
+    defiler_reduite(ui, &format!("discographie réduite {}", artiste.id), |ui| {
+        for album in &fiche.albums {
+            let (place, reponse) = case_reduite(ui, &album.nom, false);
+            if !ui.is_rect_visible(place) {
+                continue;
+            }
+            peindre_pochette(ui, album.image.as_deref(), place, 6);
+            if reponse.clicked() {
+                actions.push(Action::Ouvrir(Page::Album(album.clone())));
+            }
+            menus::collection(&reponse, album, Page::Album, donnees, actions);
+        }
     });
 }
 

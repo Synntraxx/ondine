@@ -109,7 +109,7 @@ impl Ondine {
             );
         }
 
-        let position = self.progression(ui, etat, bas.with_max_y(bas.top() + 14.0));
+        let position = self.progression(ui, etat, bas.with_max_y(bas.top() + 14.0), 0);
 
         let repos = ui.input(|i| i.pointer.time_since_last_movement());
         let visible = repos < REPOS || !etat.en_lecture;

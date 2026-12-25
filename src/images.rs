@@ -59,7 +59,12 @@ fn images() -> &'static Images {
 }
 
 /// L'image prête à dessiner, ou son état. `cote` est la taille affichée, en points.
+///
+/// En mode ultra léger, aucune image n'est chargée : chacun dessine sans.
 pub fn obtenir(ctx: &Context, url: &str, cote: f32) -> Etat {
+    if crate::reglages::leger() {
+        return Etat::Erreur;
+    }
     let pixels = (cote * ctx.pixels_per_point()) as u32;
     let taille = TAILLES.into_iter().find(|t| *t >= pixels).unwrap_or(640);
     chercher(ctx, (url.to_string(), taille))
@@ -67,10 +72,18 @@ pub fn obtenir(ctx: &Context, url: &str, cote: f32) -> Etat {
 
 /// Version floue d'une pochette et sa couleur dominante, si elle est prête.
 pub fn obtenir_floue(ctx: &Context, url: &str) -> Option<(TextureId, Color32)> {
+    if crate::reglages::leger() {
+        return None;
+    }
     match chercher(ctx, (url.to_string(), FLOUE)) {
         Etat::Floue(texture, couleur) => Some((texture, couleur)),
         _ => None,
     }
+}
+
+/// Libère toutes les images, en passant au mode ultra léger.
+pub fn vider() {
+    images().entrees.lock().unwrap().clear();
 }
 
 fn chercher(ctx: &Context, cle: Cle) -> Etat {
@@ -110,6 +123,11 @@ fn telecharger_en_boucle(reception: &Mutex<Receiver<(Cle, Context)>>) {
         let Ok((cle, ctx)) = reception.lock().unwrap().recv() else {
             return;
         };
+        if crate::reglages::leger() {
+            // Demandée juste avant de passer au mode ultra léger.
+            images().entrees.lock().unwrap().remove(&cle);
+            continue;
+        }
         let entree = match charger(&agent, &cle) {
             Ok((image, couleur)) => Entree::Prete {
                 couleur,
@@ -226,12 +244,7 @@ fn liberer(entrees: &mut HashMap<Cle, Entree>) {
         })
         .collect();
     vues.sort();
-    let maximum = if crate::reglages::leger() {
-        MAXIMUM / 2
-    } else {
-        MAXIMUM
-    };
-    let trop = vues.len().saturating_sub(maximum);
+    let trop = vues.len().saturating_sub(MAXIMUM);
     for (vue, cle) in vues.into_iter().take(trop) {
         // Jamais une image encore à l'écran, même si la limite est dépassée.
         if vue.elapsed() > Duration::from_secs(3) {
