@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use super::*;
 use crate::egaliseur::{self, Egalisation};
 use crate::ondes::{Forme, Place};
+use crate::raccourcis::{self, Raccourcis};
 use crate::{maj, moteur, sorties};
 
 /// Les entrées du menu de gauche : (clé, nom).
@@ -265,6 +266,10 @@ pub struct Reglages {
     pub ombres: Doses,
     pub egaliseur: Egalisation,
     pub normalisation: Normalisation,
+    /// Couper la musique tous les soirs à cette heure, en minutes depuis minuit.
+    pub minuteur_quotidien: bool,
+    pub minuteur_heure: u16,
+    pub raccourcis: Raccourcis,
     pub sorties: Vec<Sortie>,
     /// Appareils marqués d'une étoile : en haut de la liste.
     pub sorties_favorites: Vec<String>,
@@ -326,6 +331,9 @@ impl Default for Reglages {
             ombres: Doses::default(),
             egaliseur: Egalisation::default(),
             normalisation: Normalisation::default(),
+            minuteur_quotidien: false,
+            minuteur_heure: 23 * 60,
+            raccourcis: Raccourcis::default(),
             sorties: Vec::new(),
             sorties_favorites: Vec::new(),
             sorties_connues: Vec::new(),
@@ -423,6 +431,7 @@ pub fn charger() {
     reglages.flous.borner();
     reglages.ombres.borner();
     reglages.egaliseur.borner();
+    reglages.minuteur_heure %= 24 * 60;
     reprendre_sorties(&mut reglages);
     retenir(reglages);
 }
@@ -457,6 +466,14 @@ fn retenir(reglages: Reglages) {
     LEGER.store(reglages.leger, Ordering::Relaxed);
     BORDURES.store(reglages.bordures, Ordering::Relaxed);
     *ACTUELS.write().unwrap() = Some(Arc::new(reglages));
+}
+
+/// Remplace les réglages, depuis un panneau qui n'est pas sur cette page.
+pub fn changer(r: Reglages) {
+    if r != *actuels() {
+        retenir(r);
+        A_ECRIRE.store(true, Ordering::Relaxed);
+    }
 }
 
 /// Écrit les changements, une fois la souris relâchée : un curseur en fait des dizaines.
@@ -599,10 +616,18 @@ pub fn page(ui: &mut egui::Ui, etat: &Etat, recherches: &[String], actions: &mut
             ui.add_space(defilement::marge_basse(ui));
         })
     });
+    // En quittant ces réglages au milieu d'un choix, les raccourcis doivent revenir.
+    if categorie != Categorie::General {
+        raccourcis::suspendre(false);
+    }
     if r != *avant {
         let police = r.police != avant.police;
         let style = r.couleur != avant.couleur || r.bordures != avant.bordures;
+        let touches = r.raccourcis != avant.raccourcis;
         retenir(r);
+        if touches {
+            raccourcis::appliquer();
+        }
         A_ECRIRE.store(true, Ordering::Relaxed);
         if police {
             charger_polices(ui.ctx());
@@ -1041,6 +1066,23 @@ fn general(ui: &mut egui::Ui, r: &mut Reglages, recherches: &[String], actions: 
         if pages::bouton_texte(ui, "Voir les nouveautés", false) {
             actions.push(Action::Nouveautes);
         }
+    });
+    bloc(ui, "Raccourcis clavier", |ui| {
+        option(
+            ui,
+            "Commander Ondine depuis n'importe où",
+            "Même dans un jeu ou quand Ondine est cachée. Clique sur un raccourci pour le changer.",
+            &mut r.raccourcis.actifs,
+        );
+        if r.raccourcis.actifs {
+            raccourcis::choisir(ui, &mut r.raccourcis);
+        }
+        option(
+            ui,
+            "Touches multimédia",
+            "Les touches lecture, suivant et précédent du clavier commandent toujours Ondine, pas les autres applis.",
+            &mut r.raccourcis.multimedia,
+        );
     });
     bloc(ui, "Historique de recherche", |ui| {
         option(
@@ -1592,7 +1634,7 @@ fn couleurs(ui: &mut egui::Ui, r: &mut Reglages) {
 }
 
 /// Une option avec son interrupteur. Toute la ligne est cliquable.
-fn option(ui: &mut egui::Ui, nom: &str, aide: &str, valeur: &mut bool) {
+pub fn option(ui: &mut egui::Ui, nom: &str, aide: &str, valeur: &mut bool) {
     let largeur = ui.available_width();
     // Dans une petite fenêtre, l'explication passe sur deux lignes.
     let petite = FontId::proportional(12.0);

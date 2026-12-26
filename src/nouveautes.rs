@@ -7,7 +7,32 @@ const FICHIER: &str = "version";
 type Nouveaute = (Icone, &'static str, &'static str);
 
 /// Les versions, la plus récente en premier. À compléter à chaque publication.
-const VERSIONS: [(&str, &[Nouveaute]); 2] = [
+const VERSIONS: [(&str, &[Nouveaute]); 3] = [
+    (
+        "0.8.0",
+        &[
+            (
+                Icone::Micro,
+                "Paroles",
+                "Elles défilent avec la musique, aussi en plein écran. Clique sur une ligne pour y aller.",
+            ),
+            (
+                Icone::Mini,
+                "Mini lecteur",
+                "Une petite plaque de verre, toujours devant tes autres fenêtres.",
+            ),
+            (
+                Icone::Lune,
+                "Minuteur de sommeil",
+                "Dans 30 minutes, à la fin du titre, ou tous les soirs à 23 h : la lune en haut à droite.",
+            ),
+            (
+                Icone::Eclair,
+                "Raccourcis clavier",
+                "Ctrl + Alt + P met en pause depuis n'importe où. Tout se règle dans Réglages > Général.",
+            ),
+        ],
+    ),
     (
         "0.7.0",
         &[
@@ -147,9 +172,9 @@ mod tests {
     #[test]
     fn une_seule_fois_par_version() {
         assert_eq!(a_montrer(Some(VERSIONS[0].0), true), 0);
-        assert_eq!(a_montrer(Some("0.6.0"), true), 1);
+        assert_eq!(a_montrer(Some(VERSIONS[1].0), true), 1);
         // Deux mises à jour d'un coup : on montre les deux.
-        assert_eq!(a_montrer(Some("0.5.0"), true), 2);
+        assert_eq!(a_montrer(Some(VERSIONS[2].0), true), 2);
         assert_eq!(a_montrer(None, true), 1);
         // Première installation : rien n'est nouveau.
         assert_eq!(a_montrer(None, false), 0);

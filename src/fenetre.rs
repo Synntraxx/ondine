@@ -32,7 +32,7 @@ pub fn barre_titre(
     let agrandie = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
     poignee(ui, zone, "barre du haut");
 
-    let chemin = zone.with_max_x(zone.right() - 440.0);
+    let chemin = zone.with_max_x(zone.right() - 520.0);
     let mut gauche = ui.new_child(
         UiBuilder::new()
             .max_rect(chemin)
@@ -94,8 +94,11 @@ pub fn barre_titre(
                 if flou::bulle(reponse, aide).clicked() {
                     actions.push(Action::Ouvrir(Page::Compte));
                 }
-                ui.add_space(14.0);
+                ui.add_space(10.0);
             }
+
+            minuteur::bouton(ui);
+            ui.add_space(8.0);
             if memoire > 0 {
                 let texte = format!("RAM {} Mo", memoire / 1_048_576);
                 let reponse = ui.label(RichText::new(texte).size(12.0).color(DISCRET));

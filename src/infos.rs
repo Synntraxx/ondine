@@ -46,7 +46,7 @@ pub fn chercher(id: &str, nom: &str) -> Infos {
     })
 }
 
-fn agent() -> ureq::Agent {
+pub fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(15)))
         .http_status_as_error(false)
@@ -55,7 +55,7 @@ fn agent() -> ureq::Agent {
         .into()
 }
 
-fn lire(agent: &ureq::Agent, url: &str) -> Option<Value> {
+pub fn lire(agent: &ureq::Agent, url: &str) -> Option<Value> {
     let texte = agent.get(url).call().ok()?.body_mut().read_to_string();
     serde_json::from_str(&texte.ok()?).ok()
 }
@@ -266,7 +266,7 @@ fn couper(nom: &str) -> String {
 }
 
 /// Pour comparer deux noms sans tenir compte des invités ni de la ponctuation.
-fn simplifier(nom: &str) -> String {
+pub fn simplifier(nom: &str) -> String {
     let coupe = couper(nom);
     let simple: String = coupe.chars().filter(|c| c.is_alphanumeric()).collect();
     if simple.is_empty() { coupe } else { simple }

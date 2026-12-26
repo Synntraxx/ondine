@@ -335,6 +335,14 @@ impl Client {
         }
     }
 
+    /// Pour les tests : un état de démo, et les commandes qui partiraient vers Soloist.
+    #[cfg(test)]
+    pub fn essai() -> (Self, Receiver<Value>) {
+        let (commandes, recues) = mpsc::channel();
+        let etat = Arc::new(Mutex::new(Etat::demo()));
+        (Self { etat, commandes }, recues)
+    }
+
     pub fn envoyer(&self, nom: &str) {
         let commande = json!({ "type": "command", "command": nom });
         // En démo, personne ne répond : on montre au moins la pause.

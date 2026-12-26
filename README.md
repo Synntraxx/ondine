@@ -24,6 +24,10 @@
 - **La recherche** retient tes derniers mots et les titres que tu as lancés depuis elle.
 - **La multi-sortie** : la même musique sur quatre appareils à la fois, chacun avec son volume.
 - **L'égaliseur** : six bandes et des modèles tout prêts, et le même volume pour tous les titres.
+- **Les paroles** : elles défilent avec la musique, aussi en plein écran.
+- **Le mini lecteur** : une petite plaque de verre, toujours devant les autres fenêtres.
+- **Le minuteur de sommeil** : dans 30 minutes, à la fin du titre ou tous les soirs à 23 h.
+- **Les raccourcis clavier** : ils marchent depuis n'importe quelle application.
 - **Un spectre animé** qui suit vraiment le son.
 - **Le verre liquide** : lecteur, menus et boutons laissent voir ce qui passe dessous.
 - **Ton style** : couleur, fond, police, cinq barres de lecture, forme du spectre, colonnes à réduire.
@@ -75,6 +79,8 @@ sur **Mettre à jour**. Dans les deux cas, tes clés, tes réglages et ta connex
 - Ondine n'a pas besoin de ton mot de passe ni de ton « Client secret ».
 - Pour les pages d'artistes, Ondine envoie le nom ou l'identifiant public de l'artiste à
   Wikipédia, Wikidata, Deezer, MusicBrainz et ListenBrainz. Rien sur toi.
+- Quand tu ouvres les paroles, le titre, l'artiste, l'album et la durée du morceau partent chez
+  LRCLIB, qui les donne gratuitement.
 - Au lancement, Ondine demande à GitHub le numéro de la dernière version. Rien d'autre n'est envoyé.
 
 ## Comment ça marche
@@ -123,6 +129,10 @@ cargo test
 | `src/sorties.rs` | Multi-sortie |
 | `src/egaliseur.rs` | Égaliseur |
 | `src/nouveautes.rs` | Fenêtre des nouveautés après une mise à jour |
+| `src/paroles.rs` | Paroles |
+| `src/mini.rs` | Mini lecteur |
+| `src/minuteur.rs` | Minuteur de sommeil |
+| `src/raccourcis.rs` | Raccourcis clavier |
 | `src/notifs.rs` | Notifications |
 | `src/reglages.rs` | Page des réglages |
 | `src/barre_taches.rs` | Boutons dans la barre des tâches |

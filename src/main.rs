@@ -15,12 +15,16 @@ mod infos;
 mod installation;
 mod maj;
 mod menus;
+mod mini;
+mod minuteur;
 mod moteur;
 mod notifs;
 mod nouveautes;
 mod ondes;
 mod pages;
+mod paroles;
 mod plein_ecran;
+mod raccourcis;
 mod reglages;
 mod soloist;
 mod sorties;
@@ -97,6 +101,12 @@ struct Ondine {
     plein_ecran: bool,
     /// La fenêtre était-elle agrandie avant le plein écran ?
     agrandie_avant: bool,
+    /// En mini lecteur : la grande fenêtre à retrouver.
+    mini: Option<mini::Avant>,
+    /// Où était le mini lecteur la dernière fois.
+    coin_mini: Option<Pos2>,
+    /// Les paroles à la place du titre, en plein écran.
+    paroles_plein: bool,
     fond: verre::Fond,
     /// Texte tapé, et moment de la dernière frappe s'il reste à chercher.
     recherche: String,
@@ -210,8 +220,15 @@ impl Ondine {
         }
         let boutons_taches = barre_taches::Boutons::preparer(&client, &cc.egui_ctx);
         visibilite::surveiller(cc.egui_ctx.clone());
+        minuteur::demarrer(client.clone());
+        // Deux Ondine se disputeraient les touches : la démo n'y touche pas.
+        if !demo {
+            raccourcis::demarrer(client.clone(), cc.egui_ctx.clone());
+        }
         let page = if option("--reglages") {
             Page::Reglages
+        } else if option("--paroles") {
+            Page::Paroles
         } else if option("--aimes") {
             client.etat.lock().unwrap().contexte = "demo:collection".into();
             Page::Aimes
@@ -230,7 +247,7 @@ impl Ondine {
         } else {
             Page::Accueil
         };
-        Self {
+        let mut ondine = Self {
             client,
             compte,
             page,
@@ -239,6 +256,9 @@ impl Ondine {
             // Pour travailler sur cette vue sans occuper l'écran : --demo --plein
             plein_ecran: option("--plein"),
             agrandie_avant: false,
+            mini: None,
+            coin_mini: None,
+            paroles_plein: option("--paroles"),
             fond,
             recherche: String::new(),
             frappe: None,
@@ -266,7 +286,11 @@ impl Ondine {
             mesures: Mesures::new(),
             boutons_taches,
             vols: Vec::new(),
+        };
+        if option("--mini") {
+            ondine.basculer_mini(&cc.egui_ctx);
         }
+        ondine
     }
 
     /// Barre du bas : progression sur toute la largeur, puis morceau, commandes et volume.
@@ -299,13 +323,14 @@ impl Ondine {
         let zone = Rect::from_min_max(tout.min + vec2(22.0, haut), tout.max - vec2(26.0, 2.0));
 
         let gauche = zone.with_max_x(zone.left() + (zone.width() * 0.32).min(360.0));
-        let droite = zone.with_min_x(zone.right() - (zone.width() * 0.34).min(400.0));
         let milieu = if style.centre() {
             pos2(tout.center().x, ligne.top() - 32.0)
         } else {
             zone.center()
         };
         let centre = Rect::from_center_size(milieu, vec2(228.0, 48.0));
+        let place = (zone.right() - centre.right() - 14.0).min(470.0);
+        let droite = zone.with_min_x(zone.right() - place);
 
         if let Some(morceau) = &etat.morceau {
             let cote = if style == reglages::StyleLecteur::Compact {
@@ -355,7 +380,30 @@ impl Ondine {
         if bouton(&mut reglages, Icone::PleinEcran, 32.0, None, TEXTE, aide) {
             self.basculer_plein_ecran(reglages.ctx());
         }
+        // Dans une petite fenêtre, le temps et le volume passent d'abord.
+        let serre = place < 330.0;
+        if !serre
+            && bouton(
+                &mut reglages,
+                Icone::Mini,
+                32.0,
+                None,
+                TEXTE,
+                "Mini lecteur",
+            )
+        {
+            self.basculer_mini(reglages.ctx());
+        }
         bouton_sortie(&mut reglages, tout.top());
+        let ouvertes = self.page == Page::Paroles;
+        let couleur = if ouvertes { accent() } else { TEXTE };
+        if bouton(&mut reglages, Icone::Micro, 32.0, None, couleur, "Paroles") {
+            actions.push(if ouvertes {
+                Action::Retour
+            } else {
+                Action::Ouvrir(Page::Paroles)
+            });
+        }
         self.volume(&mut reglages, etat);
         reglages.add_space(8.0);
         // Quand ça joue ailleurs, ni le temps ni le spectre d'ici n'ont de sens.
@@ -652,6 +700,35 @@ impl Ondine {
         self.client.regler_volume(nouveau.round() as u8);
     }
 
+    /// Les raccourcis clavier que seule la fenêtre sait faire.
+    fn suivre_raccourcis(&mut self, ctx: &egui::Context) {
+        for geste in raccourcis::a_faire() {
+            if geste == raccourcis::Geste::Mini {
+                // Une fenêtre réduite doit d'abord revenir.
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                self.basculer_mini(ctx);
+                continue;
+            }
+            let Some(morceau) = self.client.etat.lock().unwrap().morceau.clone() else {
+                continue;
+            };
+            let aime = {
+                let donnees = self.compte.donnees.lock().unwrap();
+                if donnees.connexion != Connexion::Connecte {
+                    continue;
+                }
+                donnees.aimes.get(&morceau.uri).copied().unwrap_or(false)
+            };
+            let texte = if aime {
+                "Retiré des titres aimés"
+            } else {
+                "Ajouté aux titres aimés"
+            };
+            notifs::dire(Icone::Coeur(!aime), texte, morceau.titre.clone());
+            self.compte.aimer(Objet::Morceau(morceau), !aime);
+        }
+    }
+
     /// Demande de temps en temps si un autre appareil du compte joue. Plus vite quand on revient
     /// sur Ondine, ou quand elle vient de démarrer ou de s'arrêter.
     fn suivre_ailleurs(&mut self, ctx: &egui::Context, etat: &Etat, donnees: &mut Donnees) {
@@ -946,6 +1023,11 @@ impl Ondine {
         }
 
         match &self.page {
+            Page::Paroles => {
+                if let Some(ms) = paroles::page(ui, etat, self.position(etat)) {
+                    self.client.aller_a(ms);
+                }
+            }
             Page::Accueil => pages::accueil(ui, etat, donnees, actions),
             Page::Compte => pages::compte(ui, donnees, &mut self.client_id, actions),
             Page::Reglages => reglages::page(ui, etat, &self.recherches, actions),
@@ -1011,7 +1093,12 @@ impl eframe::App for Ondine {
     }
 
     /// Appelée même quand la fenêtre est réduite, contrairement à `ui`.
-    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.suivre_raccourcis(ctx);
+        if self.page != Page::Reglages {
+            // Parti au milieu du choix d'une touche.
+            raccourcis::suspendre(false);
+        }
         let (en_lecture, morceau) = {
             let etat = self.client.etat.lock().unwrap();
             (etat.en_lecture, etat.morceau.is_some())
@@ -1077,6 +1164,9 @@ impl eframe::App for Ondine {
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F11))
             || (self.plein_ecran && (retour || echap(ui)))
         {
+            if self.mini.is_some() {
+                self.basculer_mini(ui.ctx());
+            }
             self.basculer_plein_ecran(ui.ctx());
         } else if retour {
             actions.push(Action::Retour);
@@ -1085,6 +1175,16 @@ impl eframe::App for Ondine {
         }
 
         let pochette = etat.morceau.as_ref().and_then(|m| m.vignette.as_deref());
+        if self.mini.is_some() {
+            self.vols.clear();
+            self.fond.dessiner(ui, pochette, None);
+            self.vue_mini(ui, &etat, &donnees, &mut actions);
+            drop(donnees);
+            for action in actions {
+                self.executer(ui.ctx(), action, &etat.nom_appareil);
+            }
+            return;
+        }
         if self.plein_ecran {
             self.vols.clear();
             self.fond.dessiner(ui, pochette, None);
@@ -1958,6 +2058,11 @@ enum Icone {
     Volet(bool),
     Eclair,
     Lien,
+    /// Les paroles.
+    Micro,
+    Lune,
+    /// Une petite fenêtre dans une grande.
+    Mini,
 }
 
 fn bouton(
@@ -2139,6 +2244,55 @@ fn dessiner_icone(ui: &egui::Ui, icone: Icone, c: Pos2, r: f32, couleur: Color32
                 let coins = coins.map(|(x, y)| point(x * sens, y * sens)).to_vec();
                 dessin.add(Shape::convex_polygon(coins, couleur, Stroke::NONE));
             }
+        }
+        Icone::Micro => {
+            let fin = Stroke::new(1.5, couleur);
+            let tete = Rect::from_center_size(point(0.0, -0.4), vec2(r * 0.9, r * 1.4));
+            dessin.rect_stroke(tete, r * 0.45, fin, egui::StrokeKind::Middle);
+            let arc = (0..=12).map(|i| {
+                let angle = std::f32::consts::PI * i as f32 / 12.0;
+                point(0.85 * angle.cos(), -0.2 + 0.8 * angle.sin())
+            });
+            dessin.add(Shape::line(arc.collect(), fin));
+            dessin.line_segment([point(0.0, 0.6), point(0.0, 1.05)], fin);
+        }
+        Icone::Lune => {
+            // Un rond creusé par un autre : deux arcs, entre leurs points de rencontre.
+            const RAYON: f32 = 0.8;
+            let creux = vec2(0.5, -0.45);
+            let (loin, sens) = (creux.length(), creux.angle());
+            let corde = (loin * loin + 1.0 - RAYON * RAYON) / (2.0 * loin);
+            let dehors = corde.acos();
+            let dedans = ((loin - corde) / RAYON).acos();
+            let demi_tour = std::f32::consts::PI;
+            let fin = Stroke::new(1.6, couleur);
+            for (centre, rayon, de, a) in [
+                (
+                    Vec2::ZERO,
+                    1.0,
+                    sens + dehors,
+                    sens - dehors + 2.0 * demi_tour,
+                ),
+                (
+                    creux,
+                    RAYON,
+                    sens + demi_tour - dedans,
+                    sens + demi_tour + dedans,
+                ),
+            ] {
+                let arc = (0..=20).map(|i| {
+                    let ou = centre + Vec2::angled(egui::lerp(de..=a, i as f32 / 20.0)) * rayon;
+                    point(ou.x, ou.y)
+                });
+                dessin.add(Shape::line(arc.collect(), fin));
+            }
+        }
+        Icone::Mini => {
+            let fin = Stroke::new(1.5, couleur);
+            let cadre = Rect::from_center_size(c, vec2(r * 2.2, r * 1.8));
+            dessin.rect_stroke(cadre, 3, fin, egui::StrokeKind::Middle);
+            let petite = Rect::from_min_max(point(0.05, 0.0), point(0.8, 0.6));
+            dessin.rect_filled(petite, 1, couleur);
         }
         Icone::Horloge => {
             dessin.circle_stroke(c, r, trait_);
@@ -2524,8 +2678,8 @@ fn main() -> eframe::Result {
         .with_transparent(true)
         // Pour mesurer la fluidité sans le focus, et sans déranger.
         .with_active(std::env::var_os("ONDINE_MESURE").is_none())
-        .with_inner_size([1240.0, 760.0])
-        .with_min_inner_size([960.0, 600.0]);
+        .with_inner_size(mini::FENETRE)
+        .with_min_inner_size(mini::MINIMUM);
     if let Ok(icone) = icone {
         fenetre = fenetre.with_icon(icone);
     }

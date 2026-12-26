@@ -47,7 +47,24 @@ impl Ondine {
         let pochette = Rect::from_min_size(bloc.min, Vec2::splat(cote));
         let textes = bloc.with_min_x(pochette.right() + ecart);
 
-        if let Some(morceau) = &etat.morceau {
+        if let Some(morceau) = &etat.morceau
+            && self.paroles_plein
+        {
+            peindre_pochette(ui, morceau.pochette.as_deref(), pochette, 18);
+            // Le titre passe sous la pochette, les paroles prennent toute la hauteur.
+            let dessous =
+                Rect::from_min_size(pochette.left_bottom() + vec2(0.0, 12.0), vec2(cote, 48.0));
+            deux_lignes(ui, dessous, &morceau.titre, &morceau.artistes, TEXTE);
+            let zone = Rect::from_x_y_ranges(
+                textes.left()..=zone.right() - marge,
+                haut.top() + 30.0..=haut.bottom() - 20.0,
+            );
+            let taille = (zone.width() * 0.055).clamp(24.0, 44.0);
+            let position = self.position(etat);
+            if let Some(ms) = paroles::dessiner(ui, zone, Some(morceau), position, taille) {
+                self.client.aller_a(ms);
+            }
+        } else if let Some(morceau) = &etat.morceau {
             peindre_pochette(ui, morceau.pochette.as_deref(), pochette, 18);
             let mut droite = ui.new_child(UiBuilder::new().max_rect(textes));
             let entete = if etat.en_lecture {
@@ -165,7 +182,7 @@ impl Ondine {
             }
         }
 
-        let zone_volume = rangee.with_min_x(rangee.right() - 380.0);
+        let zone_volume = rangee.with_min_x(rangee.right() - 420.0);
         self.molette_volume(&ui, etat, zone_volume);
         let mut droite = ui.new_child(
             UiBuilder::new()
@@ -177,6 +194,10 @@ impl Ondine {
             self.basculer_plein_ecran(droite.ctx());
         }
         droite.add_space(6.0);
+        let couleur = if self.paroles_plein { accent() } else { TEXTE };
+        if bouton(&mut droite, Icone::Micro, 34.0, None, couleur, "Paroles") {
+            self.paroles_plein = !self.paroles_plein;
+        }
         bouton_sortie(&mut droite, f32::INFINITY);
         self.volume(&mut droite, etat);
     }
