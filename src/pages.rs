@@ -100,13 +100,11 @@ pub fn bibliotheque(
 ) -> bool {
     let zone = ui.max_rect();
     let reglages = reglages::actuels();
-    // Sans le logo, tout remonte.
-    let hauteur = if reglages.logo { 64.0 } else { 46.0 };
+    // Sans le logo, tout remonte : la recherche s'aligne sur la barre du haut.
+    let hauteur = if reglages.logo { 60.0 } else { 12.0 };
     let haut = Rect::from_min_size(zone.min, vec2(zone.width(), hauteur));
     fenetre::poignee(ui, haut, "logo");
     vol::colonne(zone.with_max_y(zone.bottom() - defilement::sous_lecteur(ui, zone.bottom())));
-    let coin = pos2(haut.right() - 26.0, haut.center().y);
-    bouton_volet(ui, coin, true, false);
     if reglages.logo {
         let place = haut.left_center();
         ecrire(ui, place, Align::Min, "Ondine", titre(23.0), accent());
@@ -186,9 +184,8 @@ pub fn case_reduite(ui: &mut egui::Ui, nom: &str, choisie: bool) -> (Rect, egui:
     if choisie || reponse.hovered() || reponse.has_focus() || reponse.context_menu_opened() {
         vitre::poser(ui.painter(), carre, 14.0, SURVOL, 0.7);
     }
-    let reponse = reponse
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(nom);
+    let reponse = reponse.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let reponse = flou::bulle(reponse, nom);
     (carre.shrink(5.0), reponse)
 }
 
@@ -382,11 +379,14 @@ fn champ_recherche(
     actions: &mut Actions,
 ) -> bool {
     let (zone, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
-    // Aussi large que les boutons du menu.
+    // Aussi large que les boutons du menu, avec le bouton de la colonne au bout.
     let zone = Rect::from_min_max(
         zone.min - vec2(RETRAIT_COLONNE, 0.0),
         zone.max - vec2(defilement::gouttiere(ui, "colonne"), 0.0),
     );
+    let coin = pos2(zone.right() - 16.0, zone.center().y);
+    bouton_volet(ui, coin, true, false);
+    let zone = zone.with_max_x(zone.right() - 38.0);
     let reponse = champ(ui, zone, texte, "Rechercher…");
     // Ctrl + F, ou la loupe de la colonne réduite.
     let demande = ui.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(VISER_RECHERCHE)));
@@ -1301,7 +1301,7 @@ pub fn liste(
     ui.interact(carte, id, Sense::click());
     // L'ombre et les reflets débordent un peu de la page.
     let dessin = ui.painter().with_clip_rect(ui.clip_rect().expand(20.0));
-    flou::poser(&dessin, carte, flou::Verre::panneau(24.0));
+    flou::poser(&dessin, carte, flou::Verre::entete(24.0));
     let mut dedans = ui.new_child(UiBuilder::new().max_rect(carte.shrink(12.0)));
     let choisis = choisis.as_ref().map(|c| c.as_slice());
     entete_liste(
@@ -1381,7 +1381,8 @@ fn outils_liste(ui: &mut egui::Ui, zone: Rect, selection: &mut Selection, avec_a
     };
     let reponse = bouton_texte_reponse(&mut ui, nom, trie);
     let menu = egui::Popup::menu(&reponse).style(flou::style_menu);
-    menu.show(|ui| {
+    // Sous la carte de l'en-tête, pas à cheval sur son bord.
+    menu.gap(24.0).show(|ui| {
         flou::sous_menu(ui);
         ui.set_width(180.0);
         ui.spacing_mut().item_spacing.y = 2.0;

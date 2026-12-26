@@ -69,11 +69,13 @@ vec4 doux(vec2 px) {
     if (flou <= 0.0) return lire(px, 0.0);
     vec4 somme = vec4(0.0);
     float poids = 0.0;
+    float niveau = flou < 5.0 ? min(flou, 2.0) : 2.0 + log2(flou / 5.0);
     for (int x = -3; x <= 3; x++) {
         for (int y = -3; y <= 3; y++) {
+            // Plus c'est flou, plus on lit une image réduite : sinon des points apparaîtraient.
             vec2 pas = vec2(x, y);
             float force = exp(-dot(pas, pas) / 6.0);
-            somme += lire(px + pas * flou * echelle, 2.0) * force;
+            somme += lire(px + pas * flou * echelle, niveau) * force;
             poids += force;
         }
     }
@@ -136,8 +138,29 @@ pub struct Verre {
 }
 
 impl Verre {
-    /// Lecteur, en-tête d'une liste : assez flou pour lire par-dessus.
-    pub fn panneau(rayon: f32) -> Self {
+    /// Le lecteur flottant, avec le flou et l'ombre choisis dans les réglages.
+    pub fn lecteur(rayon: f32) -> Self {
+        let r = reglages::actuels();
+        Self::panneau(rayon).doser(r.flous.lecteur, r.ombres.lecteur)
+    }
+
+    /// La bande en haut d'une playlist.
+    pub fn entete(rayon: f32) -> Self {
+        let r = reglages::actuels();
+        Self::panneau(rayon).doser(r.flous.entete, r.ombres.entete)
+    }
+
+    /// `flou` et `ombre` : en pour cent de ce qui est prévu.
+    fn doser(self, flou: f32, ombre: f32) -> Self {
+        Self {
+            flou: self.flou * flou / 100.0,
+            ombre: (self.ombre * ombre / 100.0).min(1.0),
+            ..self
+        }
+    }
+
+    /// Assez flou pour lire par-dessus.
+    fn panneau(rayon: f32) -> Self {
         Self {
             rayon,
             flou: 3.2,
@@ -152,11 +175,13 @@ impl Verre {
 
     /// Menus : plus sombre, car ils passent devant n'importe quoi.
     pub fn menu() -> Self {
-        Self {
+        let r = reglages::actuels();
+        let verre = Self {
             teinte: MENU.lerp_to_gamma(accent(), 0.10).gamma_multiply(0.62),
             flou: 5.0,
             ..Self::panneau(ARRONDI_MENU)
-        }
+        };
+        verre.doser(r.flous.menus, r.ombres.menus)
     }
 
     /// Boutons ronds et boules des curseurs : presque pas flous, pour voir à travers.
@@ -171,6 +196,7 @@ impl Verre {
             marge: 7.0,
             secours: TEXTE,
         }
+        .doser(100.0, reglages::actuels().ombres.boutons)
     }
 }
 
@@ -232,6 +258,29 @@ pub fn sous_menu(ui: &egui::Ui) {
         let ecran = ui.ctx().content_rect();
         poser(&ui.painter().with_clip_rect(ecran), zone, Verre::menu());
     }
+}
+
+/// Le texte d'aide d'un élément, dans une petite bulle de verre.
+pub fn bulle(reponse: egui::Response, texte: &str) -> egui::Response {
+    let mut bulle = egui::Tooltip::for_enabled(&reponse).gap(8.0);
+    let cadre = Frame::NONE.inner_margin(Margin::symmetric(12, 7));
+    bulle.popup = bulle.popup.frame(cadre);
+    bulle.show(|ui| {
+        let zone = ui.ctx().memory(|m| m.area_rect(ui.layer_id().id));
+        if let Some(zone) = zone {
+            let ecran = ui.ctx().content_rect();
+            let verre = Verre {
+                rayon: 13.0,
+                loupe: 12.0,
+                marge: 10.0,
+                ..Verre::menu()
+            };
+            poser(&ui.painter().with_clip_rect(ecran), zone, verre);
+        }
+        ui.set_max_width(ui.spacing().tooltip_width.min(320.0));
+        ui.add(Label::new(RichText::new(texte).font(titre(12.5))));
+    });
+    reponse
 }
 
 /// Style des menus : leur cadre disparaît, le verre prend sa place.
@@ -319,9 +368,12 @@ unsafe fn image(
     images: &mut Vec<([i32; 2], glow::Texture)>,
     taille: [i32; 2],
 ) -> Option<glow::Texture> {
-    const MAXIMUM: usize = 12;
-    if let Some((_, image)) = images.iter().find(|(t, _)| *t == taille) {
-        return Some(*image);
+    const MAXIMUM: usize = 16;
+    if let Some(place) = images.iter().position(|(t, _)| *t == taille) {
+        // Remise à la fin : on libère celles qui n'ont pas servi depuis longtemps.
+        let connue = images.remove(place);
+        images.push(connue);
+        return Some(connue.1);
     }
     // SAFETY : appelée par `dessiner`, avec le même contexte actif.
     unsafe {
@@ -335,8 +387,8 @@ unsafe fn image(
             (glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32),
             (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32),
             (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32),
-            // Le flou ne lit que les deux premières réductions.
-            (glow::TEXTURE_MAX_LEVEL, 2),
+            // Le flou ne lit que les trois premières réductions.
+            (glow::TEXTURE_MAX_LEVEL, 3),
         ] {
             gl.tex_parameter_i32(glow::TEXTURE_2D, reglage, valeur);
         }
@@ -383,5 +435,50 @@ fn preparer(gl: &glow::Context) -> Result<Outils, String> {
             variables: VARIABLES.map(|nom| gl.get_uniform_location(programme, nom)),
             images: Vec::new(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// La souris posée sur un bouton montre son nom, sur une plaque de verre à sa taille.
+    #[test]
+    fn bulle_en_verre() {
+        let ctx = egui::Context::default();
+        let ici = pos2(100.0, 100.0);
+        let mut temps = 0.0;
+        let mut image = |events: Vec<egui::Event>| {
+            temps += 0.3;
+            let entree = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 700.0))),
+                time: Some(temps),
+                events,
+                ..egui::RawInput::default()
+            };
+            let mut sortie = ctx.run_ui(entree, |ui| {
+                let zone = Rect::from_center_size(ici, Vec2::splat(32.0));
+                let reponse = ui.interact(zone, egui::Id::unique("bouton"), Sense::click());
+                bulle(reponse, "Actualiser");
+            });
+            sortie.textures_delta.clear();
+            sortie.shapes.iter().find_map(|s| match &s.shape {
+                Shape::Callback(verre) => Some(verre.rect),
+                _ => None,
+            })
+        };
+        assert_eq!(image(vec![egui::Event::PointerMoved(ici)]), None);
+        let verre = (0..8).find_map(|_| image(vec![])).expect("la bulle");
+        // Sous le bouton, sans le toucher, ombre à part.
+        assert!(verre.top() + 10.0 >= ici.y + 16.0 + 6.0, "{verre:?}");
+        assert!((60.0..200.0).contains(&verre.width()), "{verre:?}");
+    }
+
+    #[test]
+    fn doses_du_verre() {
+        let verre = Verre::panneau(20.0);
+        assert_eq!(verre.doser(100.0, 100.0).flou, verre.flou);
+        assert_eq!(verre.doser(0.0, 0.0).flou, 0.0);
+        assert!(verre.doser(200.0, 900.0).ombre <= 1.0);
     }
 }

@@ -177,7 +177,7 @@ impl Ondine {
             self.basculer_plein_ecran(droite.ctx());
         }
         droite.add_space(6.0);
-        bouton_sortie(&mut droite);
+        bouton_sortie(&mut droite, f32::INFINITY);
         self.volume(&mut droite, etat);
     }
 }

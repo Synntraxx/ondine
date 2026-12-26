@@ -85,21 +85,21 @@ pub fn barre_titre(
             }
             ui.add_space(10.0);
             if let Some(profil) = &donnees.profil {
+                // Seulement la photo : le nom reste sur la page du compte.
                 let (photo, reponse) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
+                let aide = "Mon compte";
+                reponse.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, aide));
                 avatar(ui, profil.image.as_deref(), photo);
-                let nom = Label::new(RichText::new(&profil.nom).font(titre(13.0)));
-                let nom = ui.add(nom.sense(Sense::click()));
-                for reponse in [reponse, nom] {
-                    if reponse.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                        actions.push(Action::Ouvrir(Page::Compte));
-                    }
+                let reponse = reponse.on_hover_cursor(CursorIcon::PointingHand);
+                if flou::bulle(reponse, aide).clicked() {
+                    actions.push(Action::Ouvrir(Page::Compte));
                 }
                 ui.add_space(14.0);
             }
             if memoire > 0 {
                 let texte = format!("RAM {} Mo", memoire / 1_048_576);
-                ui.label(RichText::new(texte).size(12.0).color(DISCRET))
-                    .on_hover_text("Mémoire utilisée par Ondine et Soloist");
+                let reponse = ui.label(RichText::new(texte).size(12.0).color(DISCRET));
+                flou::bulle(reponse, "Mémoire utilisée par Ondine et Soloist");
                 let (logo, _) = ui.allocate_exact_size(vec2(18.0, 16.0), Sense::hover());
                 dessiner_icone(ui, Icone::Memoire, logo.center(), 7.5, DISCRET);
             }

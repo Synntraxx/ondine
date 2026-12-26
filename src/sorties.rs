@@ -1,9 +1,10 @@
-//! Double sortie : le son de Soloist, rejoué en direct sur un deuxième appareil.
+//! Multi-sortie : le son de Soloist, rejoué en direct sur d'autres appareils.
 //!
 //! Soloist joue sur la sortie normale de Windows. On écoute ce qu'il joue, et on l'envoie aussi
-//! ailleurs, avec un tout petit retard. Rien n'est enregistré.
+//! ailleurs, avec un tout petit retard. Rien n'est enregistré. Chaque appareil a son propre fil :
+//! si l'un décroche, les autres continuent.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::thread;
@@ -11,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use wasapi::{AudioClient, DeviceEnumerator, Direction, SampleType, StreamMode, WaveFormat};
 
-use crate::{moteur, reglages};
+use crate::{Icone, moteur, notifs, reglages};
 
 type Resultat<T> = Result<T, Box<dyn std::error::Error>>;
 /// Un instant de son : gauche et droite.
@@ -41,8 +42,8 @@ static CONNUS: Mutex<Connus> = Mutex::new(Connus {
     appareils: Vec::new(),
     date: None,
 });
-/// Ce qui empêche la deuxième sortie de marcher, s'il y a un problème.
-static PROBLEME: Mutex<Option<String>> = Mutex::new(None);
+/// Ce qui empêche une sortie de marcher : (appareil, raison).
+static PROBLEMES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
 /// Les sorties branchées. La liste est relue de temps en temps, sans faire attendre l'interface.
 pub fn appareils(rafraichir: impl FnOnce() + Send + 'static) -> Vec<Appareil> {
@@ -63,8 +64,20 @@ pub fn appareils(rafraichir: impl FnOnce() + Send + 'static) -> Vec<Appareil> {
     connus.appareils.clone()
 }
 
-pub fn probleme() -> Option<String> {
-    PROBLEME.lock().unwrap().clone()
+/// Relit la liste tout de suite, sans attendre.
+pub fn actualiser() {
+    CONNUS.lock().unwrap().date = None;
+}
+
+pub fn probleme(id: &str) -> Option<String> {
+    let problemes = PROBLEMES.lock().unwrap();
+    problemes.iter().find(|p| p.0 == id).map(|p| p.1.clone())
+}
+
+fn noter(id: &str, probleme: Option<String>) {
+    let mut problemes = PROBLEMES.lock().unwrap();
+    problemes.retain(|p| p.0 != id);
+    problemes.extend(probleme.map(|raison| (id.to_string(), raison)));
 }
 
 /// En mode démo, des appareils inventés : les vrais n'ont rien à faire sur une capture d'écran.
@@ -101,48 +114,64 @@ fn lister() -> Resultat<Vec<Appareil>> {
     Ok(appareils)
 }
 
-/// À lancer une fois. Ne fait rien tant qu'aucune deuxième sortie n'est choisie.
+/// À lancer une fois. Un fil par sortie choisie, ouvert et fermé au fil des réglages.
 pub fn demarrer(soloist: PathBuf) {
     thread::spawn(move || {
-        let _ = wasapi::initialize_mta();
+        let mut fils: HashMap<String, thread::JoinHandle<()>> = HashMap::new();
         loop {
-            let id = reglages::actuels().sortie2.clone();
-            if id.is_empty() {
-                *PROBLEME.lock().unwrap() = None;
-                thread::sleep(Duration::from_millis(300));
-                continue;
-            }
-            let resultat = rejouer(&soloist, &id);
-            let probleme = resultat.err().map(|e| {
-                // Les erreurs de Windows sont en anglais, avec un code : on les résume.
-                if format!("{e:?}").contains("8889000A") {
-                    "une autre application garde cet appareil pour elle seule".into()
-                } else if e.is::<wasapi::WasapiError>() {
-                    "Windows refuse cet appareil, ou il vient d'être débranché".into()
-                } else {
-                    e.to_string()
+            fils.retain(|_, fil| !fil.is_finished());
+            for sortie in &reglages::actuels().sorties {
+                if !fils.contains_key(&sortie.id) {
+                    let (soloist, id) = (soloist.clone(), sortie.id.clone());
+                    let fil = thread::spawn(move || servir(&soloist, &id));
+                    fils.insert(sortie.id.clone(), fil);
                 }
-            });
-            let rate = probleme.is_some();
-            *PROBLEME.lock().unwrap() = probleme;
-            if rate {
-                thread::sleep(Duration::from_secs(2));
             }
+            thread::sleep(Duration::from_millis(300));
         }
     });
 }
 
-/// Rejoue le son de Soloist sur l'appareil `id`, jusqu'à ce qu'on en choisisse un autre.
-fn rejouer(soloist: &Path, id: &str) -> Resultat<()> {
-    let pid = moteur::processus_principal(soloist).ok_or("Soloist ne tourne pas")?;
-    rejouer_programme(pid, id, || {
-        let r = reglages::actuels();
-        Consigne {
-            continuer: r.sortie2 == id,
-            volume: r.sortie2_volume / 100.0,
-            retard: r.sortie2_retard,
+/// S'occupe d'un appareil tant qu'il est choisi : après un problème, réessaie.
+fn servir(soloist: &Path, id: &str) {
+    let _ = wasapi::initialize_mta();
+    while reglages::sortie(id).is_some() {
+        let mut jouait = false;
+        let resultat = rejouer(soloist, id, &mut jouait);
+        let probleme = resultat.err().map(|e| {
+            // Les erreurs de Windows sont en anglais, avec un code : on les résume.
+            if format!("{e:?}").contains("8889000A") {
+                "une autre application garde cet appareil pour elle seule".into()
+            } else if e.is::<wasapi::WasapiError>() {
+                "Windows refuse cet appareil, ou il vient d'être débranché".into()
+            } else {
+                e.to_string()
+            }
+        });
+        noter(id, probleme.clone());
+        if let Some(raison) = probleme {
+            // Il marchait et il décroche : on le dit une fois, pas à chaque essai.
+            if jouait && let Some(sortie) = reglages::sortie(id) {
+                notifs::dire(Icone::Sorties, format!("{} a décroché", sortie.nom), raison);
+            }
+            thread::sleep(Duration::from_secs(2));
         }
-    })
+    }
+    noter(id, None);
+}
+
+/// Rejoue le son de Soloist sur l'appareil `id`, tant qu'il est choisi. `jouait` : a-t-il démarré ?
+fn rejouer(soloist: &Path, id: &str, jouait: &mut bool) -> Resultat<()> {
+    let pid = moteur::processus_principal(soloist).ok_or("Soloist ne tourne pas")?;
+    let consigne = || {
+        let sortie = reglages::sortie(id);
+        Consigne {
+            continuer: sortie.is_some(),
+            volume: sortie.as_ref().map_or(0.0, |s| s.volume / 100.0),
+            retard: sortie.as_ref().map_or(0.0, |s| s.retard),
+        }
+    };
+    rejouer_programme(pid, id, consigne, jouait)
 }
 
 struct Consigne {
@@ -152,7 +181,12 @@ struct Consigne {
     retard: f32,
 }
 
-fn rejouer_programme(pid: u32, id: &str, consigne: impl Fn() -> Consigne) -> Resultat<()> {
+fn rejouer_programme(
+    pid: u32,
+    id: &str,
+    consigne: impl Fn() -> Consigne,
+    jouait: &mut bool,
+) -> Resultat<()> {
     /// Sans son pendant ce temps, on laisse l'appareil se reposer.
     const SILENCE: Duration = Duration::from_secs(10);
     let enumerateur = DeviceEnumerator::new()?;
@@ -187,7 +221,8 @@ fn rejouer_programme(pid: u32, id: &str, consigne: impl Fn() -> Consigne) -> Res
     sortie.initialize_client(&format, Direction::Render, mode, None)?;
     let rendu = sortie.get_audiorenderclient()?;
     ecoute.start_stream()?;
-    *PROBLEME.lock().unwrap() = None;
+    noter(id, None);
+    *jouait = true;
 
     let mut tampon = Tampon::default();
     let mut octets = VecDeque::new();
@@ -377,15 +412,15 @@ mod tests {
         assert!((4800..7200).contains(&silence), "{silence}");
     }
 
-    /// Joue vraiment, sur un vrai deuxième appareil, le son d'un autre programme.
+    /// Joue vraiment, sur tous les autres appareils à la fois, le son d'un autre programme.
     /// $env:ONDINE_PID = '1234'; cargo test rejoue_ailleurs -- --ignored --nocapture
     #[test]
     #[ignore = "a besoin d'un programme qui joue du son et de deux sorties"]
     fn rejoue_ailleurs() {
         let pid = std::env::var("ONDINE_PID").unwrap().parse().unwrap();
         let _ = wasapi::initialize_mta();
-        let mut reussis = 0;
-        for appareil in lister().unwrap().into_iter().filter(|a| !a.principal) {
+        let autres = lister().unwrap().into_iter().filter(|a| !a.principal);
+        let essayer = |appareil: Appareil| {
             let id = appareil.id.clone();
             let mesure = thread::spawn(move || {
                 let _ = wasapi::initialize_mta();
@@ -397,19 +432,24 @@ mod tests {
                 };
                 (0..40).map(lire).sum::<usize>()
             });
-            let debut = Instant::now();
-            let resultat = rejouer_programme(pid, &appareil.id, || Consigne {
-                continuer: debut.elapsed() < Duration::from_secs(2),
-                volume: 1.0,
-                retard: 0.0,
-            });
-            let vus = mesure.join().unwrap();
-            println!(
-                "{} : {resultat:?}, son présent {vus} fois sur 40",
-                appareil.nom
-            );
-            reussis += usize::from(resultat.is_ok() && vus > 25);
-        }
-        assert!(reussis > 0);
+            thread::spawn(move || {
+                let _ = wasapi::initialize_mta();
+                let debut = Instant::now();
+                let consigne = || Consigne {
+                    continuer: debut.elapsed() < Duration::from_secs(2),
+                    volume: 1.0,
+                    retard: 0.0,
+                };
+                let resultat = rejouer_programme(pid, &appareil.id, consigne, &mut false)
+                    .map_err(|e| e.to_string());
+                let vus = mesure.join().unwrap();
+                println!("{} : {resultat:?}, son {vus} fois sur 40", appareil.nom);
+                usize::from(resultat.is_ok() && vus > 25)
+            })
+        };
+        let essais: Vec<_> = autres.map(essayer).collect();
+        let reussis: usize = essais.into_iter().map(|e| e.join().unwrap()).sum();
+        println!("{reussis} sorties en même temps");
+        assert!(reussis > 1);
     }
 }

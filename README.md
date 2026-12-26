@@ -22,7 +22,7 @@
 - **Les artistes** : titres, discographie, biographie et chiffres d'écoute.
 - **Le lecteur** : file d'attente, aléatoire, répétition, volume, vue plein écran.
 - **La recherche** retient tes derniers mots et les titres que tu as lancés depuis elle.
-- **La double sortie** : la même musique dans ton casque et sur une enceinte.
+- **La multi-sortie** : la même musique sur quatre appareils à la fois, chacun avec son volume.
 - **Un spectre animé** qui suit vraiment le son.
 - **Le verre liquide** : lecteur, menus et boutons laissent voir ce qui passe dessous.
 - **Ton style** : couleur, fond, police, cinq barres de lecture, forme du spectre, colonnes à réduire.
@@ -34,8 +34,8 @@
 | ![Liste des titres aimés, avec recherche et tri](captures/aimes.png) | ![Page d'un artiste avec sa discographie](captures/artiste.png) |
 | **Plein écran** | **Réglages** |
 | ![Vue plein écran avec le spectre](captures/lecture.png) | ![Réglages : choix du style de la barre de lecture](captures/reglages.png) |
-| **Recherche** | **Double sortie** |
-| ![Derniers titres lancés et derniers mots cherchés](captures/recherche.png) | ![Choix du deuxième appareil, de son volume et de son retard](captures/double.png) |
+| **Recherche** | **Multi-sortie** |
+| ![Derniers titres lancés et derniers mots cherchés](captures/recherche.png) | ![Choix des appareils, de leur volume et de leur retard](captures/double.png) |
 
 **Lecteur flottant et colonnes réduites**
 
@@ -119,7 +119,8 @@ cargo test
 | `src/compte.rs` | Connexion et bibliothèque Spotify |
 | `src/soloist.rs` | Dialogue avec Soloist |
 | `src/spectre.rs` | Analyse du son pour le spectre |
-| `src/double.rs` | Double sortie |
+| `src/sorties.rs` | Multi-sortie |
+| `src/notifs.rs` | Notifications |
 | `src/reglages.rs` | Page des réglages |
 | `src/barre_taches.rs` | Boutons dans la barre des tâches |
 | `src/visibilite.rs` | Mise en veille quand Ondine est cachée |
@@ -133,10 +134,10 @@ cargo test
 C'est un problème connu, surtout avec des titres jamais écoutés : la suite n'arrive pas. La cause
 exacte n'est pas connue. Attends un peu ou lance un autre titre.
 
-**La double sortie ne joue pas, ou fait un écho.**
-Le deuxième appareil se choisit dans **Réglages > Son**, ou avec le bouton aux deux enceintes. S'il est réservé par un autre
-logiciel, Ondine le dit. Pour l'écho, mets l'appareil Bluetooth en sortie de Windows, puis monte le
-retard dans Ondine.
+**La multi-sortie ne joue pas, ou fait un écho.**
+Les appareils se cochent dans **Réglages > Son**, ou avec le bouton aux deux enceintes. Si l'un d'eux
+est réservé par un autre logiciel, Ondine le dit. Pour l'écho, mets l'appareil le plus en retard,
+souvent un Bluetooth, en sortie de Windows, puis monte le retard des autres dans Ondine.
 
 **La discographie d'un artiste est vide.**
 Spotify limite le nombre de demandes. Ondine s'arrête d'insister et réessaie plus tard.

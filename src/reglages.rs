@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::*;
 use crate::ondes::{Forme, Place};
-use crate::{double, maj};
+use crate::{maj, sorties};
 
 /// Les entrées du menu de gauche : (clé, nom).
 pub const MENU_GAUCHE: [(&str, &str); 5] = [
@@ -139,6 +139,58 @@ impl StyleLecteur {
     }
 }
 
+/// Un appareil où sort aussi la musique, en plus de la sortie de Windows.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Sortie {
+    pub id: String,
+    pub nom: String,
+    /// En pour cent.
+    pub volume: f32,
+    /// En millièmes de seconde.
+    pub retard: f32,
+}
+
+/// Quatre avec celle de Windows : au-delà, le Bluetooth ne suit plus.
+const SORTIES_MAX: usize = 3;
+
+/// Force d'un effet du verre pour chaque élément, en pour cent de l'habituelle.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Doses {
+    pub lecteur: f32,
+    pub entete: f32,
+    pub menus: f32,
+    /// Seulement pour l'ombre : les boutons ne sont jamais flous.
+    pub boutons: f32,
+}
+
+impl Default for Doses {
+    fn default() -> Self {
+        Self {
+            lecteur: 100.0,
+            entete: 100.0,
+            menus: 100.0,
+            boutons: 100.0,
+        }
+    }
+}
+
+const DOSES: std::ops::RangeInclusive<f32> = 0.0..=200.0;
+
+impl Doses {
+    fn borner(&mut self) {
+        for dose in [
+            &mut self.lecteur,
+            &mut self.entete,
+            &mut self.menus,
+            &mut self.boutons,
+        ] {
+            *dose = dose.clamp(*DOSES.start(), *DOSES.end());
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Reglages {
@@ -182,13 +234,24 @@ pub struct Reglages {
     pub maj_auto: bool,
     /// Largeur des colonnes de gauche et de droite.
     pub largeurs: [f32; 2],
-    /// Deuxième appareil où sort la musique ; vide si on n'en veut pas.
-    pub sortie2: String,
-    pub sortie2_nom: String,
-    /// En pour cent.
-    pub sortie2_volume: f32,
-    /// En millièmes de seconde.
-    pub sortie2_retard: f32,
+    /// Flou et ombre du verre.
+    pub flous: Doses,
+    pub ombres: Doses,
+    pub sorties: Vec<Sortie>,
+    /// Appareils marqués d'une étoile : en haut de la liste.
+    pub sorties_favorites: Vec<String>,
+    /// Appareils décochés : leur volume et leur retard reviendront avec eux.
+    sorties_connues: Vec<Sortie>,
+    pub favorites_seules: bool,
+    // L'ancienne double sortie, jusqu'à la 0.5 : reprise au démarrage, plus jamais écrite.
+    #[serde(skip_serializing)]
+    sortie2: String,
+    #[serde(skip_serializing)]
+    sortie2_nom: String,
+    #[serde(skip_serializing)]
+    sortie2_volume: f32,
+    #[serde(skip_serializing)]
+    sortie2_retard: f32,
 }
 
 const RETARD_MAX: f32 = 500.0;
@@ -231,6 +294,12 @@ impl Default for Reglages {
             garder_recherches: true,
             maj_auto: true,
             largeurs: LARGEURS,
+            flous: Doses::default(),
+            ombres: Doses::default(),
+            sorties: Vec::new(),
+            sorties_favorites: Vec::new(),
+            sorties_connues: Vec::new(),
+            favorites_seules: false,
             sortie2: String::new(),
             sortie2_nom: String::new(),
             sortie2_volume: 100.0,
@@ -297,6 +366,11 @@ pub fn actuels() -> Arc<Reglages> {
     ACTUELS.read().unwrap().clone().unwrap_or_default()
 }
 
+/// Les réglages de cet appareil, s'il est choisi.
+pub fn sortie(id: &str) -> Option<Sortie> {
+    actuels().sorties.iter().find(|s| s.id == id).cloned()
+}
+
 /// À appeler une fois au démarrage.
 pub fn charger() {
     let mut reglages: Reglages = stockage::lire("reglages").unwrap_or_default();
@@ -309,9 +383,31 @@ pub fn charger() {
     }
     reglages.fond_force = reglages.fond_force.clamp(10.0, 100.0);
     reglages.arrondi = reglages.arrondi.clamp(*ARRONDIS.start(), *ARRONDIS.end());
-    reglages.sortie2_volume = reglages.sortie2_volume.clamp(0.0, 100.0);
-    reglages.sortie2_retard = reglages.sortie2_retard.clamp(0.0, RETARD_MAX);
+    reglages.flous.borner();
+    reglages.ombres.borner();
+    reprendre_sorties(&mut reglages);
     retenir(reglages);
+}
+
+/// Reprend l'ancienne double sortie, et répare ce qui dépasse.
+fn reprendre_sorties(r: &mut Reglages) {
+    let ancienne = Sortie {
+        id: std::mem::take(&mut r.sortie2),
+        nom: std::mem::take(&mut r.sortie2_nom),
+        volume: r.sortie2_volume,
+        retard: r.sortie2_retard,
+    };
+    if !ancienne.id.is_empty() && r.sorties.is_empty() {
+        r.sorties.push(ancienne);
+    }
+    let mut vues = HashSet::new();
+    r.sorties
+        .retain(|s| !s.id.is_empty() && vues.insert(s.id.clone()));
+    r.sorties.truncate(SORTIES_MAX);
+    for sortie in &mut r.sorties {
+        sortie.volume = sortie.volume.clamp(0.0, 100.0);
+        sortie.retard = sortie.retard.clamp(0.0, RETARD_MAX);
+    }
 }
 
 fn retenir(reglages: Reglages) {
@@ -451,7 +547,12 @@ pub fn page(ui: &mut egui::Ui, recherches: &[String], actions: &mut Actions) {
                 Categorie::Lecteur => lecteur(ui, &mut r),
                 Categorie::Colonnes => reglages_colonnes(ui, &mut r),
                 Categorie::Son => {
-                    bloc(ui, "Double sortie", |ui| double_sortie(ui, &mut r));
+                    bloc(ui, "Multi-sortie", |ui| {
+                        let texte = "La musique sort sur Windows, et sur ce que tu coches.";
+                        let texte = RichText::new(texte).size(12.5).color(DISCRET);
+                        outils_sorties(ui, &mut r, texte);
+                        choix_sorties(ui, &mut r);
+                    });
                 }
                 Categorie::Performances => performances(ui, &mut r),
                 Categorie::General => general(ui, &mut r, recherches, actions),
@@ -516,6 +617,44 @@ fn apparence(ui: &mut egui::Ui, r: &mut Reglages) {
             "On devine, en flou, ce qu'il y a derrière la fenêtre.",
             &mut r.transparence,
         );
+    });
+    bloc(ui, "Verre liquide", |ui| {
+        if r.leger {
+            aide(ui, "Pas de verre en mode ultra léger.");
+        }
+        let sous_titre = |ui: &mut egui::Ui, texte: &str| {
+            ui.add_space(4.0);
+            ui.label(RichText::new(texte).font(titre(14.0)));
+        };
+        const NOMS: [&str; 4] = [
+            "Lecteur",
+            "En-tête des listes",
+            "Menus et bulles",
+            "Boutons en verre",
+        ];
+        let doses = |ui: &mut egui::Ui, d: &mut Doses, nombre: usize| {
+            let valeurs = [&mut d.lecteur, &mut d.entete, &mut d.menus, &mut d.boutons];
+            for (nom, valeur) in NOMS.into_iter().zip(valeurs).take(nombre) {
+                ligne_curseur_de(ui, 140.0, nom, valeur, DOSES, "%");
+            }
+        };
+        sous_titre(ui, "Flou");
+        doses(ui, &mut r.flous, 3);
+        sous_titre(ui, "Ombre");
+        doses(ui, &mut r.ombres, 4);
+        if !r.lecteur.flottant() {
+            aide(
+                ui,
+                "Le lecteur n'est en verre que dans les styles flottants.",
+            );
+        }
+        let origine = Doses::default();
+        if r.flous != origine || r.ombres != origine {
+            ui.add_space(6.0);
+            if pages::bouton_texte(ui, "Verre d'origine", false) {
+                (r.flous, r.ombres) = (origine, origine);
+            }
+        }
     });
     bloc(ui, "Police", |ui| {
         ui.horizontal_wrapped(|ui| {
@@ -894,8 +1033,20 @@ fn ligne_curseur(
     plage: std::ops::RangeInclusive<f32>,
     unite: &str,
 ) {
+    ligne_curseur_de(ui, 72.0, nom, valeur, plage, unite);
+}
+
+/// La même, avec cette largeur pour le nom.
+fn ligne_curseur_de(
+    ui: &mut egui::Ui,
+    largeur: f32,
+    nom: &str,
+    valeur: &mut f32,
+    plage: std::ops::RangeInclusive<f32>,
+    unite: &str,
+) {
     ui.horizontal(|ui| {
-        let (place, _) = ui.allocate_exact_size(vec2(72.0, 24.0), Sense::hover());
+        let (place, _) = ui.allocate_exact_size(vec2(largeur, 24.0), Sense::hover());
         let police = FontId::proportional(14.0);
         ecrire(
             ui,
@@ -915,26 +1066,27 @@ fn ligne_curseur(
     });
 }
 
-/// Le panneau du bouton « Double sortie », dans la barre de lecture.
+/// Le panneau du bouton « Multi-sortie », dans la barre de lecture.
 pub fn panneau_sortie(ui: &mut egui::Ui) {
     let avant = actuels();
     let mut r = (*avant).clone();
     flou::sous_menu(ui);
     ui.set_width(340.0);
     Frame::NONE
-        .inner_margin(Margin::symmetric(8, 6))
+        .inner_margin(Margin::symmetric(10, 8))
         .show(ui, |ui| {
             // Les menus étirent leurs textes d'un bord à l'autre : pas ici.
             ui.with_layout(Layout::top_down(Align::Min), |ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
-                ui.label(RichText::new("Double sortie").font(titre(16.0)));
-                // Certains PC ont dix appareils : la liste défile, les curseurs restent visibles.
+                let texte = RichText::new("Multi-sortie").font(titre(16.0));
+                outils_sorties(ui, &mut r, texte);
+                // Certains PC ont dix appareils : la liste défile.
+                const HAUTEUR: f32 = 300.0;
                 ScrollArea::vertical()
-                    .max_height(230.0)
+                    .max_height(HAUTEUR)
                     // Sinon le panneau garde la taille qu'il avait avant de connaître les appareils.
-                    .min_scrolled_height(230.0)
-                    .show(ui, |ui| choix_appareil(ui, &mut r));
-                reglages_sortie(ui, &mut r);
+                    .min_scrolled_height(HAUTEUR)
+                    .show(ui, |ui| choix_sorties(ui, &mut r));
             });
         });
     if r != *avant {
@@ -943,77 +1095,188 @@ pub fn panneau_sortie(ui: &mut egui::Ui) {
     }
 }
 
-/// Choix du deuxième appareil, de son volume et de son décalage.
-fn double_sortie(ui: &mut egui::Ui, r: &mut Reglages) {
-    aide(
-        ui,
-        "La musique sort sur la sortie de Windows, et aussi sur l'appareil choisi ici.",
+/// Un texte à gauche ; à droite, relire la liste et ne garder que les favoris.
+fn outils_sorties(ui: &mut egui::Ui, r: &mut Reglages, texte: RichText) {
+    const TOUR: f32 = 0.7;
+    let taille = vec2(ui.available_width().min(560.0), 34.0);
+    let (zone, _) = ui.allocate_exact_size(taille, Sense::hover());
+    let mut ui = ui.new_child(
+        UiBuilder::new()
+            .id_salt("outils des sorties")
+            .max_rect(zone)
+            .layout(Layout::right_to_left(Align::Center)),
     );
-    choix_appareil(ui, r);
-    reglages_sortie(ui, r);
+    ui.spacing_mut().item_spacing.x = 4.0;
+    // La flèche fait un tour après le clic.
+    let cle = egui::Id::unique("sorties relues");
+    let maintenant = ui.input(|i| i.time);
+    let depuis = ui
+        .data(|d| d.get_temp::<f64>(cle))
+        .map_or(TOUR, |t| (maintenant - t) as f32);
+    let angle = (depuis / TOUR).clamp(0.0, 1.0) * std::f32::consts::TAU;
+    if depuis < TOUR {
+        ui.ctx().request_repaint_after(IMAGE);
+    }
+    let icone = Icone::Actualiser(angle);
+    if bouton(&mut ui, icone, 30.0, None, DISCRET, "Actualiser la liste") {
+        sorties::actualiser();
+        ui.data_mut(|d| d.insert_temp(cle, maintenant));
+        ui.ctx().request_repaint();
+    }
+    let (couleur, aide) = if r.favorites_seules {
+        (accent(), "Montrer tous les appareils")
+    } else {
+        (DISCRET, "Seulement les favoris")
+    };
+    let icone = Icone::Etoile(r.favorites_seules);
+    if bouton(&mut ui, icone, 30.0, None, couleur, aide) {
+        r.favorites_seules = !r.favorites_seules;
+    }
+    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+        ui.add(Label::new(texte).truncate());
+    });
 }
 
-fn choix_appareil(ui: &mut egui::Ui, r: &mut Reglages) {
+/// Les appareils à cocher, chacun avec son volume et son décalage.
+fn choix_sorties(ui: &mut egui::Ui, r: &mut Reglages) {
     let ctx = ui.ctx().clone();
-    let appareils = double::appareils(move || ctx.request_repaint());
+    let appareils = sorties::appareils(move || ctx.request_repaint());
     // Un appareil qu'on vient de brancher doit apparaître tout seul.
     ui.ctx().request_repaint_after(Duration::from_secs(3));
     if let Some(principal) = appareils.iter().find(|a| a.principal) {
         aide(ui, &format!("Sortie de Windows : {}", principal.nom));
     }
-    if ligne_appareil(ui, "Aucune", r.sortie2.is_empty()) {
-        r.sortie2.clear();
-        r.sortie2_nom.clear();
-    }
-    for appareil in appareils.iter().filter(|a| !a.principal) {
-        if ligne_appareil(ui, &appareil.nom, r.sortie2 == appareil.id) {
-            r.sortie2 = appareil.id.clone();
-            r.sortie2_nom = appareil.nom.clone();
-        }
-    }
-    let connu = appareils.is_empty() || appareils.iter().any(|a| a.id == r.sortie2);
-    if !r.sortie2.is_empty() && !connu {
+    let cochee = |r: &Reglages, id: &str| r.sorties.iter().any(|s| s.id == id);
+    let favorite = |r: &Reglages, id: &str| r.sorties_favorites.iter().any(|f| f == id);
+    // (identifiant, nom, branché)
+    let mut lignes: Vec<(String, String, bool)> = appareils
+        .iter()
+        .filter(|a| cochee(r, &a.id) || !a.principal)
+        .filter(|a| cochee(r, &a.id) || !r.favorites_seules || favorite(r, &a.id))
+        .map(|a| (a.id.clone(), a.nom.clone(), true))
+        .collect();
+    if !appareils.is_empty() {
         // Débranché : il reprendra tout seul à son retour.
-        ligne_appareil(ui, &format!("{} (débranché)", r.sortie2_nom), true);
+        let absents = r
+            .sorties
+            .iter()
+            .filter(|s| !appareils.iter().any(|a| a.id == s.id));
+        lignes.extend(absents.map(|s| (s.id.clone(), s.nom.clone(), false)));
+    }
+    lignes.sort_by_key(|(id, ..)| !favorite(r, id));
+    if lignes.is_empty() && r.favorites_seules && !appareils.is_empty() {
+        aide(
+            ui,
+            "Aucun favori branché. Montre tous les appareils, puis clique sur leur étoile.",
+        );
+    }
+    for (id, nom, branche) in lignes {
+        let affiche = if branche {
+            nom.clone()
+        } else {
+            format!("{nom} (débranché)")
+        };
+        let (clic, etoile) = ligne_appareil(ui, &affiche, cochee(r, &id), favorite(r, &id));
+        if etoile {
+            if favorite(r, &id) {
+                r.sorties_favorites.retain(|f| *f != id);
+            } else {
+                r.sorties_favorites.push(id.clone());
+            }
+        } else if clic {
+            cocher(r, &id, &nom);
+        }
+        let Some(sortie) = r.sorties.iter_mut().find(|s| s.id == id) else {
+            continue;
+        };
+        let decale = Margin {
+            left: 40,
+            bottom: 6,
+            ..Margin::ZERO
+        };
+        Frame::NONE.inner_margin(decale).show(ui, |ui| {
+            ui.push_id(&id, |ui| {
+                if let Some(probleme) = sorties::probleme(&id).filter(|_| branche) {
+                    let texte = format!("Ça ne joue pas : {probleme}.");
+                    ui.label(RichText::new(texte).size(12.5).color(accent()));
+                }
+                ligne_curseur(ui, "Volume", &mut sortie.volume, 0.0..=100.0, "%");
+                ligne_curseur(ui, "Retard", &mut sortie.retard, 0.0..=RETARD_MAX, "ms");
+            });
+        });
+    }
+    if !r.sorties.is_empty() {
+        aide(
+            ui,
+            "Un écho ? Mets l'appareil le plus en retard, souvent un Bluetooth, en sortie de Windows, puis monte le retard des autres jusqu'à ce que l'écho disparaisse.",
+        );
     }
 }
 
-fn reglages_sortie(ui: &mut egui::Ui, r: &mut Reglages) {
-    if r.sortie2.is_empty() {
-        return;
+/// Coche ou décoche un appareil. Son volume et son retard sont retenus pour la prochaine fois.
+fn cocher(r: &mut Reglages, id: &str, nom: &str) {
+    if let Some(i) = r.sorties.iter().position(|s| s.id == id) {
+        let sortie = r.sorties.remove(i);
+        r.sorties_connues.retain(|s| s.id != id);
+        r.sorties_connues.push(sortie);
+    } else if r.sorties.len() >= SORTIES_MAX {
+        notifs::dire(
+            Icone::Sorties,
+            "Quatre sorties au plus",
+            "Décoche un appareil avant d'en ajouter un autre.",
+        );
+    } else {
+        let connue = r.sorties_connues.iter().find(|s| s.id == id).cloned();
+        r.sorties.push(connue.unwrap_or(Sortie {
+            id: id.into(),
+            nom: nom.into(),
+            volume: 100.0,
+            retard: 0.0,
+        }));
     }
-    if let Some(probleme) = double::probleme() {
-        ui.label(RichText::new(format!("Ça ne joue pas : {probleme}.")).color(accent()));
-    }
-    ui.add_space(4.0);
-    ligne_curseur(ui, "Volume", &mut r.sortie2_volume, 0.0..=100.0, "%");
-    ligne_curseur(ui, "Retard", &mut r.sortie2_retard, 0.0..=RETARD_MAX, "ms");
-    aide(
-        ui,
-        "Un écho entre les deux ? Mets l'appareil Bluetooth en sortie de Windows, puis monte le retard jusqu'à ce que l'écho disparaisse.",
-    );
 }
 
-/// Un appareil, avec un rond plein s'il est choisi.
-fn ligne_appareil(ui: &mut egui::Ui, nom: &str, choisi: bool) -> bool {
+/// Un appareil, sa case et son étoile. Renvoie : (clic sur la ligne, clic sur l'étoile).
+fn ligne_appareil(ui: &mut egui::Ui, nom: &str, choisi: bool, favori: bool) -> (bool, bool) {
     let taille = vec2(ui.available_width().min(560.0), 38.0);
     let (zone, reponse) = ui.allocate_exact_size(taille, Sense::click());
     let reponse = reponse.on_hover_cursor(egui::CursorIcon::PointingHand);
-    reponse.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, choisi, nom));
-    if choisi || reponse.hovered() || reponse.has_focus() {
+    reponse.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, choisi, nom));
+    if choisi || reponse.contains_pointer() || reponse.has_focus() {
         ui.painter().rect_filled(zone, ARRONDI_BOUTON, SURVOL);
     }
-    let rond = pos2(zone.left() + 20.0, zone.center().y);
-    let couleur = if choisi { accent() } else { DISCRET };
-    ui.painter()
-        .circle_stroke(rond, 7.5, Stroke::new(1.7, couleur));
+    let milieu = pos2(zone.left() + 20.0, zone.center().y);
+    let case = Rect::from_center_size(milieu, Vec2::splat(17.0));
     if choisi {
-        ui.painter().circle_filled(rond, 4.0, couleur);
+        ui.painter().rect_filled(case, 5, accent());
+        dessiner_icone(ui, Icone::Coche(true), milieu, 5.0, sur_accent());
+    } else {
+        let tour = Stroke::new(1.7, DISCRET);
+        ui.painter()
+            .rect_stroke(case, 5, tour, egui::StrokeKind::Inside);
     }
+    let place = Rect::from_center_size(
+        pos2(zone.right() - 20.0, zone.center().y),
+        Vec2::splat(28.0),
+    );
+    let mut enfant = ui.new_child(UiBuilder::new().max_rect(place));
+    let (couleur, aide) = if favori {
+        (accent(), "Retirer des favoris")
+    } else {
+        (DISCRET, "Mettre en favori")
+    };
+    let etoile = bouton(
+        &mut enfant,
+        Icone::Etoile(favori),
+        28.0,
+        None,
+        couleur,
+        aide,
+    );
     // La ligne du haut de `deux_lignes`, descendue au milieu : elle sait couper un nom trop long.
-    let texte = Rect::from_min_max(zone.min + vec2(40.0, 0.0), zone.max - vec2(12.0, 0.0));
+    let texte = Rect::from_min_max(zone.min + vec2(40.0, 0.0), zone.max - vec2(40.0, 0.0));
     deux_lignes(ui, texte.translate(vec2(0.0, 9.0)), nom, "", TEXTE);
-    reponse.clicked()
+    (reponse.clicked(), etoile)
 }
 
 /// Des boutons dont un seul est choisi.
@@ -1090,7 +1353,7 @@ fn couleurs(ui: &mut egui::Ui, r: &mut Reglages) {
                 ui.painter()
                     .circle_stroke(zone.center(), 16.0, Stroke::new(2.0, couleur));
             }
-            if reponse.on_hover_text(nom).clicked() {
+            if flou::bulle(reponse, nom).clicked() {
                 r.couleur = valeur;
             }
         }
@@ -1213,6 +1476,30 @@ mod tests {
                 assert!(ligne.width() > 130.0);
             }
         }
+    }
+
+    #[test]
+    fn reprend_l_ancienne_double_sortie() {
+        let ancien = r#"{"sortie2":"abc","sortie2_nom":"Casque","sortie2_volume":70.0,"sortie2_retard":900.0}"#;
+        let mut r: Reglages = serde_json::from_str(ancien).unwrap();
+        reprendre_sorties(&mut r);
+        assert_eq!(r.sorties.len(), 1);
+        assert_eq!(
+            (r.sorties[0].volume, r.sorties[0].retard),
+            (70.0, RETARD_MAX)
+        );
+        // Décochée puis enregistrée : elle ne revient pas toute seule.
+        cocher(&mut r, "abc", "Casque");
+        let texte = serde_json::to_string(&r).unwrap();
+        let mut r: Reglages = serde_json::from_str(&texte).unwrap();
+        reprendre_sorties(&mut r);
+        assert!(r.sorties.is_empty());
+        // Recochée, elle retrouve son volume. Et jamais plus de trois en plus de Windows.
+        for id in ["abc", "b", "c", "d"] {
+            cocher(&mut r, id, id);
+        }
+        assert_eq!(r.sorties.len(), SORTIES_MAX);
+        assert_eq!(r.sorties[0].volume, 70.0);
     }
 
     #[test]

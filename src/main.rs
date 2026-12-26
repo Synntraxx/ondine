@@ -6,7 +6,6 @@
 mod barre_taches;
 mod compte;
 mod defilement;
-mod double;
 mod fenetre;
 mod filtres;
 mod flou;
@@ -16,11 +15,13 @@ mod installation;
 mod maj;
 mod menus;
 mod moteur;
+mod notifs;
 mod ondes;
 mod pages;
 mod plein_ecran;
 mod reglages;
 mod soloist;
+mod sorties;
 mod spectre;
 mod stockage;
 mod verre;
@@ -121,6 +122,8 @@ struct Ondine {
     aimes_lances: Option<AimesLances>,
     /// « Plus tard » : la nouvelle version attendra le prochain lancement.
     maj_plus_tard: bool,
+    /// Dernier regard vers les autres appareils, et si Ondine jouait à ce moment-là.
+    vu_ailleurs: (Instant, bool),
     memoire: Arc<AtomicU64>,
     mesures: Mesures,
     boutons_taches: barre_taches::Boutons,
@@ -169,6 +172,7 @@ impl Ondine {
         let demo = soloist.is_none();
         let ctx = cc.egui_ctx.clone();
         maj::demarrer(move || ctx.request_repaint());
+        notifs::preparer(&cc.egui_ctx);
         charger_polices(&cc.egui_ctx);
         appliquer_style(&cc.egui_ctx);
         let (client, compte) = if demo {
@@ -189,6 +193,12 @@ impl Ondine {
         let option = |nom: &str| demo && std::env::args().any(|a| a == nom);
         // Le fond d'abord : c'est lui qui trouve la fenêtre, utile aux deux suivants.
         let fond = verre::Fond::new(cc);
+        // --demo --notifs : de quoi les voir.
+        if option("--notifs") {
+            let haut = "Ajouté à Playlist 2";
+            notifs::dire(Icone::Coche(true), haut, "Morceau d'essai");
+            notifs::dire(Icone::Lien, "Lien copié", "");
+        }
         let boutons_taches = barre_taches::Boutons::preparer(&client, &cc.egui_ctx);
         visibilite::surveiller(cc.egui_ctx.clone());
         let page = if option("--reglages") {
@@ -241,6 +251,7 @@ impl Ondine {
             trouves: stockage::lire("trouves").unwrap_or_default(),
             aimes_lances: None,
             maj_plus_tard: false,
+            vu_ailleurs: (Instant::now(), false),
             memoire,
             mesures: Mesures::new(),
             boutons_taches,
@@ -334,9 +345,14 @@ impl Ondine {
         if bouton(&mut reglages, Icone::PleinEcran, 32.0, None, TEXTE, aide) {
             self.basculer_plein_ecran(reglages.ctx());
         }
-        bouton_sortie(&mut reglages);
+        bouton_sortie(&mut reglages, tout.top());
         self.volume(&mut reglages, etat);
         reglages.add_space(8.0);
+        // Quand ça joue ailleurs, ni le temps ni le spectre d'ici n'ont de sens.
+        if let Some(ailleurs) = &donnees.ailleurs {
+            lecture_ailleurs(&mut reglages, ailleurs);
+            return;
+        }
         let duree = etat.morceau.as_ref().map_or(0, |m| m.duree_ms);
         let temps = if etat.bloque(maintenant_ms()) {
             "Titre bloqué".to_string()
@@ -359,7 +375,8 @@ impl Ondine {
         };
         let reponse = reglages.label(RichText::new(temps).size(12.0).color(DISCRET));
         if etat.bloque(maintenant_ms()) {
-            reponse.on_hover_text(
+            flou::bulle(
+                reponse,
                 "Spotify n'envoie pas la suite de ce titre. Essaie un titre déjà écouté, \
                  ou attends un peu.",
             );
@@ -625,6 +642,44 @@ impl Ondine {
         self.client.regler_volume(nouveau.round() as u8);
     }
 
+    /// Demande de temps en temps si un autre appareil du compte joue. Plus vite quand on revient
+    /// sur Ondine, ou quand elle vient de démarrer ou de s'arrêter.
+    fn suivre_ailleurs(&mut self, ctx: &egui::Context, etat: &Etat, donnees: &mut Donnees) {
+        const COURT: Duration = Duration::from_secs(5);
+        let Some(prevu) = donnees.prochain_ailleurs else {
+            return;
+        };
+        if donnees.connexion != Connexion::Connecte || etat.nom_appareil.is_empty() {
+            return;
+        }
+        let maintenant = Instant::now();
+        let revenue = ctx.input(|i| {
+            i.events
+                .iter()
+                .any(|e| matches!(e, egui::Event::WindowFocused(true)))
+        });
+        let change = self.vu_ailleurs.1 != etat.en_lecture;
+        self.vu_ailleurs.1 = etat.en_lecture;
+        let mut quand = prevu;
+        if etat.en_lecture && donnees.ailleurs.is_none() {
+            // La musique sort d'ici : presque aucune chance qu'elle sorte aussi d'ailleurs.
+            quand = quand.max(self.vu_ailleurs.0 + Duration::from_secs(180));
+        }
+        // Après une erreur, l'attente est longue, et elle doit le rester.
+        let erreur = prevu > maintenant + Duration::from_secs(60);
+        if (revenue || change) && !erreur {
+            // Un petit délai : Spotify met un instant à savoir ce qui vient de changer.
+            quand = (maintenant + Duration::from_secs(1)).max(self.vu_ailleurs.0 + COURT);
+            donnees.prochain_ailleurs = Some(quand);
+        }
+        if quand <= maintenant {
+            self.vu_ailleurs.0 = maintenant;
+            self.compte.voir_ailleurs(donnees, &etat.nom_appareil);
+        } else {
+            ctx.request_repaint_after(quand - maintenant);
+        }
+    }
+
     /// Lance la recherche une fois que l'utilisateur a fini de taper.
     fn suivre_recherche(&mut self, ui: &egui::Ui) {
         const PAUSE: Duration = Duration::from_millis(700);
@@ -848,30 +903,6 @@ impl Ondine {
         }
     }
 
-    /// Un bandeau en haut de la page : la nouvelle version est là, on relance quand on veut.
-    fn annoncer_version(&mut self, ui: &mut egui::Ui, version: &str, actions: &mut Actions) {
-        let largeur = ui.available_width() - 16.0;
-        let (zone, _) = ui.allocate_exact_size(vec2(largeur, 52.0), Sense::hover());
-        vitre::poser(ui.painter(), zone, 18.0, SURVOL, 0.8);
-        let mut boutons = ui.new_child(
-            UiBuilder::new()
-                .max_rect(zone.shrink2(vec2(9.0, 0.0)))
-                .layout(Layout::right_to_left(Align::Center)),
-        );
-        boutons.spacing_mut().item_spacing.x = 8.0;
-        if pages::bouton_texte(&mut boutons, "Relancer", true) {
-            actions.push(Action::Relancer);
-        }
-        if pages::bouton_texte(&mut boutons, "Plus tard", false) {
-            self.maj_plus_tard = true;
-        }
-        let fin = boutons.min_rect().left() - 12.0;
-        let texte = Rect::from_min_max(zone.min + vec2(16.0, 0.0), pos2(fin, zone.bottom()));
-        let haut = format!("Ondine {version} est prête");
-        deux_lignes(ui, texte, &haut, "La musique s'arrêtera un instant.", TEXTE);
-        ui.add_space(14.0);
-    }
-
     fn page_centrale(
         &mut self,
         ui: &mut egui::Ui,
@@ -899,20 +930,6 @@ impl Ondine {
                 actions.push(Action::Reparer);
             }
             ui.add_space(12.0);
-        }
-
-        if !self.maj_plus_tard
-            && let maj::Etat::Prete(version) = maj::etat()
-        {
-            self.annoncer_version(ui, &version, actions);
-        }
-
-        if let Some((message, quand)) = &donnees.info
-            && quand.elapsed() < Duration::from_secs(4)
-        {
-            ui.label(RichText::new(message).color(accent()));
-            ui.add_space(8.0);
-            ui.ctx().request_repaint_after(Duration::from_secs(4));
         }
 
         match &self.page {
@@ -1009,7 +1026,8 @@ impl eframe::App for Ondine {
         self.animer_volume(ui.ctx(), &etat);
         let partage = self.compte.donnees.clone();
         let mut actions = Actions::new();
-        let donnees = partage.lock().unwrap();
+        let mut donnees = partage.lock().unwrap();
+        self.suivre_ailleurs(ui.ctx(), &etat, &mut donnees);
         if self.client_id.is_empty() && !donnees.client_id.is_empty() {
             self.client_id = donnees.client_id.clone();
         }
@@ -1058,6 +1076,7 @@ impl eframe::App for Ondine {
             self.vols.clear();
             self.fond.dessiner(ui, pochette, None);
             self.vue_plein_ecran(ui, &etat, &donnees, &mut actions);
+            notifs::dessiner(ui.ctx(), &mut self.maj_plus_tard, &mut actions);
             drop(donnees);
             // Ouvrir une page, un artiste par exemple, ramène à la fenêtre normale.
             if actions.iter().any(|a| matches!(a, Action::Ouvrir(_))) {
@@ -1231,7 +1250,7 @@ impl eframe::App for Ondine {
                     // L'ombre dépasse de la zone.
                     ui.set_clip_rect(fenetre);
                     ui.allocate_rect(cadre, Sense::hover());
-                    let verre = flou::Verre::panneau(style.arrondi());
+                    let verre = flou::Verre::lecteur(style.arrondi());
                     flou::poser(ui.painter(), cadre, verre);
                     let mut ui = ui.new_child(UiBuilder::new().max_rect(place));
                     self.barre_lecture(&mut ui, &etat, &donnees, &mut actions);
@@ -1241,6 +1260,7 @@ impl eframe::App for Ondine {
             // Posée en dernier : elle passe devant les listes, même un peu au-dessus de la ligne.
             self.progression(ui, &etat, ligne, if style.centre() { 3 } else { 0 });
         }
+        notifs::dessiner(ui.ctx(), &mut self.maj_plus_tard, &mut actions);
         vol::dessiner(ui, &mut self.vols);
 
         // On libère les données avant d'agir : les actions en ont besoin aussi.
@@ -1715,18 +1735,49 @@ fn ligne_libre(
     reponse
 }
 
-/// Bouton de la double sortie, coloré quand elle est allumée. Un clic ouvre ses réglages.
-fn bouton_sortie(ui: &mut egui::Ui) {
-    let couleur = if reglages::actuels().sortie2.is_empty() {
+/// Bouton de la multi-sortie, coloré quand elle est allumée. Un clic ouvre ses réglages,
+/// au-dessus du lecteur, dont `haut` est le bord (ou juste au-dessus du bouton, sans bord).
+fn bouton_sortie(ui: &mut egui::Ui, haut: f32) {
+    let couleur = if reglages::actuels().sorties.is_empty() {
         DISCRET
     } else {
         accent()
     };
-    let reponse = bouton_reponse(ui, Icone::Sorties, 32.0, None, couleur, "Double sortie");
+    let reponse = bouton_reponse(ui, Icone::Sorties, 32.0, None, couleur, "Multi-sortie");
     egui::Popup::menu(&reponse)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .style(flou::style_menu)
+        .align(egui::RectAlign::TOP_END)
+        .gap((reponse.rect.top() - haut).max(0.0) + 10.0)
         .show(reglages::panneau_sortie);
+}
+
+/// « Lecture sur iPhone », dans la place qui reste à droite du lecteur.
+fn lecture_ailleurs(ui: &mut egui::Ui, ailleurs: &compte::Ailleurs) {
+    let police = titre(14.0);
+    let largeur = |texte: &str, police: FontId| {
+        let texte = ui.painter().layout_no_wrap(texte.into(), police, TEXTE);
+        texte.size().x
+    };
+    let voulue =
+        largeur(&ailleurs.appareil, police).max(largeur("Lecture sur", FontId::proportional(12.0)));
+    let taille = vec2((voulue + 30.0).min(ui.available_width()), 40.0);
+    let (zone, reponse) = ui.allocate_exact_size(taille, Sense::hover());
+    let icone = pos2(zone.left() + 9.0, zone.center().y);
+    dessiner_icone(ui, Icone::Appareil(ailleurs.mobile), icone, 9.0, accent());
+    let texte = zone.with_min_x(zone.left() + 28.0);
+    let milieu = zone.center().y;
+    let haut = pos2(texte.left(), milieu - 9.0);
+    let petite = FontId::proportional(12.0);
+    ecrire(ui, haut, Align::Min, "Lecture sur", petite, DISCRET);
+    // La ligne du haut de `deux_lignes` sait couper un nom trop long.
+    let bas = texte.translate(vec2(0.0, 17.0));
+    deux_lignes(ui, bas, &ailleurs.appareil, "", accent());
+    let mut aide = format!("Lecture sur {}", ailleurs.appareil);
+    if !ailleurs.titre.is_empty() {
+        aide = format!("{aide}\n{}", ailleurs.titre);
+    }
+    flou::bulle(reponse, &aide);
 }
 
 /// Bouton « j'aime ».
@@ -1854,6 +1905,12 @@ enum Icone {
     Horloge,
     /// Deux enceintes.
     Sorties,
+    /// Une flèche qui fait le tour, tournée de cet angle.
+    Actualiser(f32),
+    /// Pleine (vrai) ou vide (faux).
+    Etoile(bool),
+    /// Un téléphone (vrai) ou un écran (faux).
+    Appareil(bool),
     PleinEcran,
     QuitterEcran,
     Plus,
@@ -1905,9 +1962,10 @@ fn bouton_reponse(
         }
     }
     dessiner_icone(ui, icone, zone.center(), 7.5, couleur);
-    reponse
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(aide)
+    flou::bulle(
+        reponse.on_hover_cursor(egui::CursorIcon::PointingHand),
+        aide,
+    )
 }
 
 /// Le tour d'un cœur : deux ronds, et deux droites jusqu'à une pointe un peu arrondie.
@@ -1976,6 +2034,58 @@ fn dessiner_icone(ui: &egui::Ui, icone: Icone, c: Pos2, r: f32, couleur: Color32
             let derriere = [(-0.6, -0.75), (-1.1, -0.75), (-1.1, 0.75), (-0.6, 0.75)];
             let tour = derriere.map(|(x, y)| point(x, y)).to_vec();
             dessin.add(Shape::line(tour, fin));
+        }
+        Icone::Actualiser(angle) => {
+            let tour = |i: f32| c + Vec2::angled(angle + i) * r * 0.9;
+            // Un tour presque complet, puis la pointe.
+            let arc = (0..=20).map(|i| tour(i as f32 / 20.0 * 5.0)).collect();
+            dessin.add(Shape::line(arc, trait_));
+            let bout = tour(5.0);
+            let avant = Vec2::angled(angle + 5.0 + std::f32::consts::FRAC_PI_2);
+            let cote = avant.rot90();
+            dessin.add(Shape::convex_polygon(
+                vec![
+                    bout + avant * r * 0.62,
+                    bout + cote * r * 0.5,
+                    bout - cote * r * 0.5,
+                ],
+                couleur,
+                Stroke::NONE,
+            ));
+        }
+        Icone::Etoile(pleine) => {
+            let branche = |i: i32| {
+                let angle = std::f32::consts::PI * (i as f32 / 5.0 - 0.5);
+                let rayon = if i % 2 == 0 { 1.08 } else { 0.48 };
+                c + Vec2::angled(angle) * r * rayon + vec2(0.0, r * 0.06)
+            };
+            let tour: Vec<Pos2> = (0..10).map(branche).collect();
+            if pleine {
+                // Une étoile est creuse : on la remplit en triangles autour du centre.
+                let mut forme = egui::Mesh::default();
+                forme.colored_vertex(c + vec2(0.0, r * 0.06), couleur);
+                for (i, p) in tour.iter().enumerate() {
+                    forme.colored_vertex(*p, couleur);
+                    let i = i as u32;
+                    forme.add_triangle(0, i + 1, (i + 1) % 10 + 1);
+                }
+                dessin.add(Shape::mesh(forme));
+            }
+            // Le trait arrondit les pointes et adoucit les bords.
+            let trait_ = Stroke::new(if pleine { 1.0 } else { 1.4 }, couleur);
+            dessin.add(Shape::closed_line(tour, trait_));
+        }
+        Icone::Appareil(mobile) => {
+            let fin = Stroke::new(1.5, couleur);
+            if mobile {
+                let cadre = Rect::from_center_size(c, vec2(r * 1.2, r * 2.0));
+                dessin.rect_stroke(cadre, 3, fin, egui::StrokeKind::Middle);
+                dessin.line_segment([point(-0.18, 0.68), point(0.18, 0.68)], fin);
+            } else {
+                let cadre = Rect::from_min_max(point(-1.1, -0.85), point(1.1, 0.5));
+                dessin.rect_stroke(cadre, 2, fin, egui::StrokeKind::Middle);
+                dessin.line_segment([point(-0.5, 0.95), point(0.5, 0.95)], fin);
+            }
         }
         Icone::Volet(a_gauche) => {
             let fin = Stroke::new(1.5, couleur);
@@ -2365,7 +2475,7 @@ fn main() -> eframe::Result {
     let moteur = (!demo).then(Moteur::demarrer);
     let soloist = moteur.as_ref().map(|m| m.chemin().unwrap_or_default());
     if let Some(chemin) = &soloist {
-        double::demarrer(chemin.clone());
+        sorties::demarrer(chemin.clone());
     }
     let memoire = moteur::suivre_memoire(soloist.clone());
     let icone = eframe::icon_data::from_png_bytes(include_bytes!("../assets/ondine.png"));

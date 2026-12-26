@@ -127,6 +127,7 @@ fn contenu_morceau(
     }
     if entree(ui, Icone::File, "Ajouter à la file d'attente") {
         actions.push(Action::MettreEnFile(morceau.uri.clone()));
+        notifs::dire(Icone::File, "Ajouté à la file d'attente", &morceau.titre);
     }
     // Les fichiers locaux ne peuvent pas être ajoutés par ce moyen.
     let local = morceau.uri.starts_with("spotify:local:");
@@ -326,6 +327,7 @@ fn copier_lien(ui: &mut egui::Ui, uri: &str) {
         && entree(ui, Icone::Lien, "Copier le lien")
     {
         ui.ctx().copy_text(lien);
+        notifs::dire(Icone::Lien, "Lien copié", "");
     }
 }
 

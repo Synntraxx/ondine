@@ -20,7 +20,7 @@ use url::Url;
 
 use crate::infos::{self, Infos};
 use crate::soloist::{Artiste, Client, Morceau, noms};
-use crate::stockage;
+use crate::{Icone, notifs, stockage};
 
 const API: &str = "https://api.spotify.com/v1";
 const JETON: &str = "https://accounts.spotify.com/api/token";
@@ -150,8 +150,20 @@ pub struct Donnees {
     /// Faux si la connexion date d'avant l'ajout des droits sur les playlists.
     pub peut_modifier: bool,
     pub erreur: Option<String>,
-    /// Confirmation affichée quelques secondes.
-    pub info: Option<(String, Instant)>,
+    /// Ce qui passe sur un autre appareil du compte.
+    pub ailleurs: Option<Ailleurs>,
+    /// Quand redemander à Spotify où ça joue. Vide tant qu'une réponse est attendue.
+    pub prochain_ailleurs: Option<Instant>,
+}
+
+/// Une lecture sur un autre appareil : le téléphone, la télé…
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ailleurs {
+    pub appareil: String,
+    /// Un téléphone ou une tablette.
+    pub mobile: bool,
+    /// « Titre · Artistes »
+    pub titre: String,
 }
 
 impl Donnees {
@@ -265,6 +277,8 @@ enum Demande {
     Verifier(Vec<String>),
     /// Lit la page des titres aimés qui commence ici.
     LireAimes(usize),
+    /// Sur quel appareil ça joue ? Avec le nom du nôtre.
+    Ailleurs(String),
     Lire {
         corps: Value,
         /// Morceau à lancer directement par Soloist si la Web API refuse.
@@ -390,6 +404,14 @@ impl Compte {
         let donnees = Donnees {
             connexion: Connexion::Connecte,
             peut_modifier: true,
+            // --demo --ailleurs : comme si le téléphone jouait.
+            ailleurs: std::env::args()
+                .any(|a| a == "--ailleurs")
+                .then(|| Ailleurs {
+                    appareil: "iPhone".into(),
+                    mobile: true,
+                    titre: "Morceau d'essai · Artiste Un".into(),
+                }),
             profil: Some(Profil {
                 id: "moi".into(),
                 nom: "Profil fictif".into(),
@@ -462,6 +484,12 @@ impl Compte {
 
     pub fn deconnecter(&self) {
         self.demander(Demande::Deconnecter);
+    }
+
+    /// Demande où ça joue. La réponse arrive dans `ailleurs`.
+    pub fn voir_ailleurs(&self, donnees: &mut Donnees, appareil: &str) {
+        donnees.prochain_ailleurs = None;
+        self.demander(Demande::Ailleurs(appareil.to_string()));
     }
 
     pub fn actualiser(&self) {
@@ -706,7 +734,7 @@ impl Ouvrier {
                     let corps = json!({ "items": [{ "uri": morceau.uri }] });
                     let resultat = self.api("DELETE", &chemin, Some(&corps)).map(|_| {
                         self.playlist_modifiee(&playlist.id);
-                        format!("« {} » retiré de {}", morceau.titre, playlist.nom)
+                        (format!("Retiré de {}", playlist.nom), morceau.titre)
                     });
                     self.annoncer(resultat);
                 }
@@ -725,6 +753,7 @@ impl Ouvrier {
                 }
                 Demande::Verifier(uris) => self.verifier(uris),
                 Demande::LireAimes(decalage) => self.lire_aimes(decalage),
+                Demande::Ailleurs(nous) => self.voir_ailleurs(&nous),
                 Demande::Lire {
                     corps,
                     secours,
@@ -747,6 +776,7 @@ impl Ouvrier {
                 self.modifier(|d| {
                     d.connexion = Connexion::Connecte;
                     d.erreur = None;
+                    d.prochain_ailleurs = Some(Instant::now());
                 });
                 self.charger_bibliotheque();
             }
@@ -1141,17 +1171,22 @@ impl Ouvrier {
 
     // --- Playlists ---
 
-    fn annoncer(&self, resultat: Resultat<String>) {
+    /// Dit ce qui vient d'être fait : (quoi, sur quoi).
+    fn annoncer(&self, resultat: Resultat<(String, String)>) {
         self.modifier(|d| match resultat {
-            Ok(message) => {
-                d.info = Some((message, Instant::now()));
+            Ok((quoi, sur)) => {
+                notifs::dire(Icone::Coche(true), quoi, sur);
                 d.erreur = None;
             }
             Err(erreur) => d.erreur = Some(format!("Playlist non modifiée : {erreur}")),
         });
     }
 
-    fn ajouter(&mut self, playlist: Option<Collection>, morceau: &Morceau) -> Resultat<String> {
+    fn ajouter(
+        &mut self,
+        playlist: Option<Collection>,
+        morceau: &Morceau,
+    ) -> Resultat<(String, String)> {
         let playlist = match playlist {
             Some(playlist) => playlist,
             None => {
@@ -1163,7 +1198,7 @@ impl Ouvrier {
         let chemin = format!("/playlists/{}/items", playlist.id);
         self.api("POST", &chemin, Some(&json!({ "uris": [morceau.uri] })))?;
         self.playlist_modifiee(&playlist.id);
-        Ok(format!("« {} » ajouté à {}", morceau.titre, playlist.nom))
+        Ok((format!("Ajouté à {}", playlist.nom), morceau.titre.clone()))
     }
 
     /// Spotify n'efface pas une playlist : il la retire de la bibliothèque.
@@ -1183,7 +1218,7 @@ impl Ouvrier {
         if resultat.is_ok() {
             self.garder_bibliotheque();
         }
-        self.annoncer(resultat.map(|_| format!("« {} » supprimée", playlist.nom)));
+        self.annoncer(resultat.map(|_| ("Playlist supprimée".into(), playlist.nom)));
     }
 
     /// Oublie le contenu connu d'une playlist, et relit la liste (nombre de titres, image…).
@@ -1540,6 +1575,26 @@ impl Ouvrier {
         }
     }
 
+    /// Regarde si un autre appareil joue. Rarement : Spotify compte chaque demande.
+    fn voir_ailleurs(&mut self, nous: &str) {
+        let reponse = self.api("GET", "/me/player", None);
+        let attente = match &reponse {
+            Ok(r) if lire_ailleurs(r, nous).is_some() => 12,
+            Ok(_) => 30,
+            Err(_) => 300,
+        };
+        let ailleurs = reponse.ok().and_then(|r| lire_ailleurs(&r, nous));
+        self.modifier(|d| {
+            let avant = d.ailleurs.as_ref().map(|a| &a.appareil);
+            if let Some(a) = ailleurs.as_ref().filter(|a| avant != Some(&a.appareil)) {
+                let quoi = format!("Lecture sur {}", a.appareil);
+                notifs::dire(Icone::Appareil(a.mobile), quoi, &a.titre);
+            }
+            d.ailleurs = ailleurs;
+            d.prochain_ailleurs = Some(Instant::now() + Duration::from_secs(attente));
+        });
+    }
+
     fn lire(&mut self, corps: &Value, nom: &str) -> Resultat<()> {
         let connu = self.appareil.clone().filter(|(n, _)| n == nom);
         let id = match connu {
@@ -1566,6 +1621,8 @@ fn famille(chemin: &str) -> String {
     let chemin = chemin.split('?').next().unwrap_or_default();
     let parties: Vec<&str> = chemin.split('/').filter(|p| !p.is_empty()).collect();
     match parties[..] {
+        // Regarder où ça joue ne doit jamais bloquer le bouton lecture.
+        ["me", "player"] => "me/player (où)".into(),
         ["me", suite, ..] => format!("me/{suite}"),
         [nom, _, suite, ..] => format!("{nom}/{suite}"),
         [nom, ..] => nom.to_string(),
@@ -1583,6 +1640,26 @@ fn limite(secondes: u64) -> String {
 }
 
 // --- Lecture des réponses ---
+
+/// Ce qui joue sur un autre appareil que `nous`. Sans lecture nulle part, la réponse est vide.
+fn lire_ailleurs(reponse: &Value, nous: &str) -> Option<Ailleurs> {
+    let appareil = &reponse["device"];
+    if reponse["is_playing"] != true || appareil["name"] == nous {
+        return None;
+    }
+    let nom = appareil["name"].as_str().filter(|n| !n.is_empty());
+    let genre = texte(&appareil["type"]).to_lowercase();
+    let titre = match lire_piste(&reponse["item"]) {
+        Some(m) if m.artistes.is_empty() => m.titre,
+        Some(m) => format!("{} · {}", m.titre, m.artistes),
+        None => texte(&reponse["item"]["name"]),
+    };
+    Some(Ailleurs {
+        appareil: nom.unwrap_or("un autre appareil").into(),
+        mobile: matches!(genre.as_str(), "smartphone" | "tablet"),
+        titre,
+    })
+}
 
 /// Ajoute des albums à une discographie, sans doublon. `artiste` : ne garder que les siens.
 fn ajouter_albums(albums: &mut Vec<Collection>, entrees: &Value, artiste: Option<&str>) {
@@ -1874,8 +1951,27 @@ mod tests {
         assert_eq!(famille("/artists/abc/albums?limit=10"), "artists/albums");
         assert_eq!(famille("/artists/abc"), "artists");
         assert_eq!(famille("/me/player/play?device_id=1"), "me/player");
+        assert_ne!(famille("/me/player"), "me/player");
         assert_eq!(famille("/search?q=a/b/c"), "search");
         assert!(limite(46903).ends_with("dans 13 h 01"));
+    }
+
+    #[test]
+    fn lecture_sur_le_telephone() {
+        let mut reponse = json!({
+            "is_playing": true,
+            "device": { "name": "iPhone", "type": "Smartphone" },
+            "item": { "uri": "spotify:track:a", "name": "Essai", "artists": [{ "name": "Un" }] },
+        });
+        let ailleurs = lire_ailleurs(&reponse, "Lecteur Rust").unwrap();
+        assert_eq!(ailleurs.appareil, "iPhone");
+        assert_eq!(ailleurs.titre, "Essai · Un");
+        assert!(ailleurs.mobile);
+        // Nous, en pause, ou rien du tout : pas d'annonce.
+        assert_eq!(lire_ailleurs(&reponse, "iPhone"), None);
+        reponse["is_playing"] = false.into();
+        assert_eq!(lire_ailleurs(&reponse, "Lecteur Rust"), None);
+        assert_eq!(lire_ailleurs(&Value::Null, "Lecteur Rust"), None);
     }
 
     #[test]
