@@ -6,8 +6,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32};
 use serde::{Deserialize, Serialize};
 
 use super::*;
+use crate::egaliseur::{self, Egalisation};
 use crate::ondes::{Forme, Place};
-use crate::{maj, sorties};
+use crate::{maj, moteur, sorties};
 
 /// Les entrées du menu de gauche : (clé, nom).
 pub const MENU_GAUCHE: [(&str, &str); 5] = [
@@ -139,6 +140,31 @@ impl StyleLecteur {
     }
 }
 
+/// Le même volume pour tous les titres : c'est Soloist qui s'en charge.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Normalisation {
+    /// Ce qui a été choisi dans l'appli Spotify, ou la dernière fois.
+    #[default]
+    Spotify,
+    Sans,
+    Douce,
+    Normale,
+    Forte,
+}
+
+impl Normalisation {
+    /// Son nom pour Soloist. Rien : il garde le choix qu'il connaît.
+    pub fn option(self) -> Option<&'static str> {
+        match self {
+            Self::Spotify => None,
+            Self::Sans => Some("off"),
+            Self::Douce => Some("quiet"),
+            Self::Normale => Some("normal"),
+            Self::Forte => Some("loud"),
+        }
+    }
+}
+
 /// Un appareil où sort aussi la musique, en plus de la sortie de Windows.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -237,6 +263,8 @@ pub struct Reglages {
     /// Flou et ombre du verre.
     pub flous: Doses,
     pub ombres: Doses,
+    pub egaliseur: Egalisation,
+    pub normalisation: Normalisation,
     pub sorties: Vec<Sortie>,
     /// Appareils marqués d'une étoile : en haut de la liste.
     pub sorties_favorites: Vec<String>,
@@ -296,6 +324,8 @@ impl Default for Reglages {
             largeurs: LARGEURS,
             flous: Doses::default(),
             ombres: Doses::default(),
+            egaliseur: Egalisation::default(),
+            normalisation: Normalisation::default(),
             sorties: Vec::new(),
             sorties_favorites: Vec::new(),
             sorties_connues: Vec::new(),
@@ -371,6 +401,13 @@ pub fn sortie(id: &str) -> Option<Sortie> {
     actuels().sorties.iter().find(|s| s.id == id).cloned()
 }
 
+#[cfg(test)]
+pub fn essayer_egaliseur(egaliseur: Egalisation) {
+    let mut r = (*actuels()).clone();
+    r.egaliseur = egaliseur;
+    retenir(r);
+}
+
 /// À appeler une fois au démarrage.
 pub fn charger() {
     let mut reglages: Reglages = stockage::lire("reglages").unwrap_or_default();
@@ -385,6 +422,7 @@ pub fn charger() {
     reglages.arrondi = reglages.arrondi.clamp(*ARRONDIS.start(), *ARRONDIS.end());
     reglages.flous.borner();
     reglages.ombres.borner();
+    reglages.egaliseur.borner();
     reprendre_sorties(&mut reglages);
     retenir(reglages);
 }
@@ -514,7 +552,7 @@ const CATEGORIES: [(Categorie, Icone, &str); 6] = [
     (Categorie::General, Icone::Reglages, "Général"),
 ];
 
-pub fn page(ui: &mut egui::Ui, recherches: &[String], actions: &mut Actions) {
+pub fn page(ui: &mut egui::Ui, etat: &Etat, recherches: &[String], actions: &mut Actions) {
     let avant = actuels();
     let mut r = (*avant).clone();
     ui.label(RichText::new("Réglages").font(titre(28.0)));
@@ -547,6 +585,7 @@ pub fn page(ui: &mut egui::Ui, recherches: &[String], actions: &mut Actions) {
                 Categorie::Lecteur => lecteur(ui, &mut r),
                 Categorie::Colonnes => reglages_colonnes(ui, &mut r),
                 Categorie::Son => {
+                    son(ui, &mut r, etat, actions);
                     bloc(ui, "Multi-sortie", |ui| {
                         let texte = "La musique sort sur Windows, et sur ce que tu coches.";
                         let texte = RichText::new(texte).size(12.5).color(DISCRET);
@@ -809,6 +848,187 @@ fn performances(ui: &mut egui::Ui, r: &mut Reglages) {
     });
 }
 
+/// Qualité, normalisation et égaliseur.
+fn son(ui: &mut egui::Ui, r: &mut Reglages, etat: &Etat, actions: &mut Actions) {
+    bloc(ui, "Qualité", |ui| {
+        let qualite = match (&etat.qualite, &etat.morceau) {
+            (Some((nom, bits)), Some(_)) => nom_qualite(nom, *bits),
+            _ => "aucun titre en cours".into(),
+        };
+        ui.label(RichText::new(format!("En ce moment : {qualite}")).font(titre(14.0)));
+        aide(
+            ui,
+            "La qualité et le fondu enchaîné se choisissent dans l'appli Spotify : Spotify ne laisse pas Ondine les changer. Lance un titre sur « Lecteur Rust », puis ouvre les paramètres de l'appli.",
+        );
+        ui.add_space(4.0);
+        if pages::bouton_texte(ui, "Ouvrir Spotify", false) {
+            actions.push(Action::OuvrirSpotify);
+        }
+    });
+    bloc(ui, "Même volume pour tous les titres", |ui| {
+        let avant = r.normalisation;
+        choix(
+            ui,
+            &mut r.normalisation,
+            &[
+                (Normalisation::Spotify, "Comme Spotify"),
+                (Normalisation::Sans, "Non"),
+                (Normalisation::Douce, "Doux"),
+                (Normalisation::Normale, "Normal"),
+                (Normalisation::Forte, "Fort"),
+            ],
+        );
+        aide(
+            ui,
+            "« Comme Spotify » garde le dernier choix connu. « Fort » peut abîmer un peu le son.",
+        );
+        // Retenu ici, pas dans le fichier : au prochain lancement, c'est déjà appliqué.
+        let cle = egui::Id::unique("normalisation à appliquer");
+        if r.normalisation != avant {
+            ui.data_mut(|d| d.insert_temp(cle, moteur::lancement()));
+        }
+        let attend = ui.data(|d| d.get_temp::<u32>(cle)) == Some(moteur::lancement());
+        if attend {
+            aide(
+                ui,
+                "Pris en compte au prochain lancement, ou tout de suite : la musique s'arrête, et tu la relances.",
+            );
+            if pages::bouton_texte(ui, "Appliquer maintenant", true) {
+                actions.push(Action::RelancerSoloist);
+            }
+        }
+    });
+    bloc(ui, "Égaliseur", |ui| {
+        option(
+            ui,
+            "Corriger le son",
+            "Le son passe par Ondine, avec un tout petit retard. Si tu utilises la multi-sortie, règle de nouveau ses retards.",
+            &mut r.egaliseur.actif,
+        );
+        if !r.egaliseur.actif {
+            return;
+        }
+        if let Some(probleme) = sorties::probleme(sorties::EGALISEUR) {
+            let texte = format!("Pas de correction pour l'instant : {probleme}.");
+            ui.label(RichText::new(texte).color(accent()));
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            for (nom, gains) in egaliseur::MODELES {
+                if pages::bouton_texte(ui, nom, r.egaliseur.gains == gains) {
+                    r.egaliseur.gains = gains;
+                }
+            }
+        });
+        ui.add_space(8.0);
+        courbe(ui, &mut r.egaliseur.gains);
+        aide(
+            ui,
+            "Tire les boules vers le haut ou le bas. Un double-clic remet à zéro.",
+        );
+    });
+}
+
+/// Les noms et les débits de l'appli Spotify.
+fn nom_qualite(nom: &str, bits: Option<u64>) -> String {
+    match (nom, bits) {
+        ("low", _) => "faible, 24 kbit/s".into(),
+        ("normal", _) => "normale, 96 kbit/s".into(),
+        ("high", _) => "élevée, 160 kbit/s".into(),
+        ("very_high", _) => "très élevée, 320 kbit/s".into(),
+        ("lossless", Some(bits)) => format!("Lossless, {bits} bits"),
+        ("lossless", None) => "Lossless".into(),
+        _ => "inconnue".into(),
+    }
+}
+
+/// La courbe de l'égaliseur : une boule par bande, à tirer.
+fn courbe(ui: &mut egui::Ui, gains: &mut [f32; 6]) {
+    use egaliseur::{BANDES, LIMITE};
+    let taille = vec2(ui.available_width().min(760.0), 230.0);
+    let (zone, _) = ui.allocate_exact_size(taille, Sense::hover());
+    let fond = Color32::from_black_alpha(50);
+    vitre::poser(ui.painter(), zone, 16.0, fond, 0.6);
+    let trace = Rect::from_min_max(zone.min + vec2(78.0, 24.0), zone.max - vec2(44.0, 44.0));
+    let hauteur = |gain: f32| egui::remap(gain, -LIMITE..=LIMITE, trace.bottom()..=trace.top());
+    let petite = FontId::proportional(12.0);
+    for gain in [LIMITE, 0.0, -LIMITE] {
+        let y = hauteur(gain);
+        let trait_ = Stroke::new(1.0, RAIL.gamma_multiply(0.5));
+        ui.painter().hline(trace.x_range().expand(20.0), y, trait_);
+        let texte = format!("{gain:+.0} dB").replace("+0", "0");
+        let ou = pos2(zone.left() + 14.0, y);
+        ecrire(ui, ou, Align::Min, &texte, petite.clone(), DISCRET);
+    }
+    let pas = trace.width() / (BANDES.len() - 1) as f32;
+    let mut allumees = [false; 6];
+    for (i, (_, nom)) in BANDES.iter().enumerate() {
+        let x = trace.left() + pas * i as f32;
+        let colonne = Rect::from_x_y_ranges(
+            x - (pas / 2.0).min(34.0)..=x + (pas / 2.0).min(34.0),
+            zone.top() + 6.0..=zone.bottom() - 30.0,
+        );
+        let id = ui.scope_id().with(("bande", i));
+        let reponse = ui
+            .interact(colonne, id, Sense::click_and_drag())
+            .on_hover_cursor(egui::CursorIcon::ResizeVertical);
+        if reponse.double_clicked() {
+            gains[i] = 0.0;
+        } else if reponse.dragged()
+            && let Some(souris) = reponse.interact_pointer_pos()
+        {
+            let gain = egui::remap_clamp(souris.y, trace.top()..=trace.bottom(), LIMITE..=-LIMITE);
+            gains[i] = (gain * 2.0).round() / 2.0;
+        }
+        // Au clavier : les flèches.
+        if reponse.has_focus() {
+            let pousse = ui.input(|e| {
+                i32::from(e.key_pressed(egui::Key::ArrowUp))
+                    - i32::from(e.key_pressed(egui::Key::ArrowDown))
+            });
+            gains[i] = (gains[i] + pousse as f32).clamp(-LIMITE, LIMITE);
+        }
+        let valeur = f64::from(gains[i]);
+        reponse.widget_info(|| egui::WidgetInfo::slider(true, valeur, *nom));
+        allumees[i] = reponse.hovered() || reponse.dragged() || reponse.has_focus();
+        ui.painter().vline(
+            x,
+            trace.y_range(),
+            Stroke::new(1.0, RAIL.gamma_multiply(0.5)),
+        );
+        let bas = pos2(x, zone.bottom() - 18.0);
+        let (texte, couleur) = if allumees[i] {
+            (format!("{:+.1} dB", gains[i]).replace('.', ","), TEXTE)
+        } else {
+            (nom.to_string(), DISCRET)
+        };
+        ecrire(ui, bas, Align::Center, &texte, petite.clone(), couleur);
+    }
+    let points: [Pos2; 6] =
+        std::array::from_fn(|i| pos2(trace.left() + pas * i as f32, hauteur(gains[i])));
+    // Le remplissage s'éteint vers le bas.
+    let mut plein = egui::Mesh::default();
+    for point in points {
+        plein.colored_vertex(point, accent().gamma_multiply(0.35));
+        plein.colored_vertex(pos2(point.x, trace.bottom()), Color32::TRANSPARENT);
+    }
+    for i in 0..points.len() as u32 - 1 {
+        let n = i * 2;
+        plein.add_triangle(n, n + 1, n + 2);
+        plein.add_triangle(n + 1, n + 3, n + 2);
+    }
+    ui.painter().add(Shape::mesh(plein));
+    let trait_ = Stroke::new(3.0, accent());
+    ui.painter().add(Shape::line(points.to_vec(), trait_));
+    for (point, allumee) in points.into_iter().zip(allumees) {
+        boule(
+            ui.painter(),
+            point,
+            Vec2::splat(if allumee { 22.0 } else { 18.0 }),
+        );
+    }
+}
+
 fn general(ui: &mut egui::Ui, r: &mut Reglages, recherches: &[String], actions: &mut Actions) {
     bloc(ui, "Mises à jour", |ui| {
         option(
@@ -818,6 +1038,9 @@ fn general(ui: &mut egui::Ui, r: &mut Reglages, recherches: &[String], actions: 
             &mut r.maj_auto,
         );
         mises_a_jour(ui, actions);
+        if pages::bouton_texte(ui, "Voir les nouveautés", false) {
+            actions.push(Action::Nouveautes);
+        }
     });
     bloc(ui, "Historique de recherche", |ui| {
         option(
@@ -1086,7 +1309,11 @@ pub fn panneau_sortie(ui: &mut egui::Ui) {
                     .max_height(HAUTEUR)
                     // Sinon le panneau garde la taille qu'il avait avant de connaître les appareils.
                     .min_scrolled_height(HAUTEUR)
-                    .show(ui, |ui| choix_sorties(ui, &mut r));
+                    .show(ui, |ui| {
+                        // Les étoiles ne doivent pas toucher la barre de défilement.
+                        ui.set_max_width(ui.available_width() - 16.0);
+                        choix_sorties(ui, &mut r);
+                    });
             });
         });
     if r != *avant {

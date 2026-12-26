@@ -12,13 +12,16 @@ use std::time::{Duration, Instant};
 
 use wasapi::{AudioClient, DeviceEnumerator, Direction, SampleType, StreamMode, WaveFormat};
 
+use crate::egaliseur::{self, Correction};
 use crate::{Icone, moteur, notifs, reglages};
 
 type Resultat<T> = Result<T, Box<dyn std::error::Error>>;
 /// Un instant de son : gauche et droite.
 type Son = [f32; 2];
 
-const FREQUENCE: usize = 48_000;
+pub const FREQUENCE: usize = 48_000;
+/// Sous quel nom ranger les problèmes de l'égaliseur, à la place d'un appareil.
+pub const EGALISEUR: &str = "égaliseur";
 const OCTETS: usize = 8;
 /// Réserve minimale : Windows livre le son par paquets de 10 ms.
 const RESERVE: usize = FREQUENCE / 50;
@@ -138,16 +141,7 @@ fn servir(soloist: &Path, id: &str) {
     while reglages::sortie(id).is_some() {
         let mut jouait = false;
         let resultat = rejouer(soloist, id, &mut jouait);
-        let probleme = resultat.err().map(|e| {
-            // Les erreurs de Windows sont en anglais, avec un code : on les résume.
-            if format!("{e:?}").contains("8889000A") {
-                "une autre application garde cet appareil pour elle seule".into()
-            } else if e.is::<wasapi::WasapiError>() {
-                "Windows refuse cet appareil, ou il vient d'être débranché".into()
-            } else {
-                e.to_string()
-            }
-        });
+        let probleme = resultat.err().map(resumer);
         noter(id, probleme.clone());
         if let Some(raison) = probleme {
             // Il marchait et il décroche : on le dit une fois, pas à chaque essai.
@@ -158,6 +152,49 @@ fn servir(soloist: &Path, id: &str) {
         }
     }
     noter(id, None);
+}
+
+/// Les erreurs de Windows sont en anglais, avec un code : on les résume.
+fn resumer(erreur: Box<dyn std::error::Error>) -> String {
+    if format!("{erreur:?}").contains("8889000A") {
+        "une autre application garde cet appareil pour elle seule".into()
+    } else if erreur.is::<wasapi::WasapiError>() {
+        "Windows refuse cet appareil, ou il vient d'être débranché".into()
+    } else {
+        erreur.to_string()
+    }
+}
+
+/// Rejoue le son corrigé par l'égaliseur sur la sortie de Windows, tant qu'il est allumé.
+pub fn servir_corrige(soloist: &Path) {
+    servir_corrige_pid(|| moteur::processus_principal(soloist));
+}
+
+/// `trouver` : le programme à corriger.
+pub fn servir_corrige_pid(trouver: impl Fn() -> Option<u32>) {
+    let _ = wasapi::initialize_mta();
+    loop {
+        if !egaliseur::voulu() {
+            thread::sleep(Duration::from_millis(200));
+            continue;
+        }
+        let consigne = || Consigne {
+            continuer: egaliseur::voulu(),
+            volume: 1.0,
+            retard: 0.0,
+        };
+        let resultat = trouver()
+            .ok_or_else(|| "Soloist ne tourne pas".into())
+            .and_then(|pid| rejouer_programme(pid, None, consigne, &mut false));
+        // Soloist retrouve son volume : mieux vaut un son sans correction que pas de son.
+        egaliseur::arreter_battement();
+        let probleme = resultat.err().map(resumer);
+        let rate = probleme.is_some();
+        noter(EGALISEUR, probleme);
+        if rate {
+            thread::sleep(Duration::from_secs(2));
+        }
+    }
 }
 
 /// Rejoue le son de Soloist sur l'appareil `id`, tant qu'il est choisi. `jouait` : a-t-il démarré ?
@@ -171,7 +208,7 @@ fn rejouer(soloist: &Path, id: &str, jouait: &mut bool) -> Resultat<()> {
             retard: sortie.as_ref().map_or(0.0, |s| s.retard),
         }
     };
-    rejouer_programme(pid, id, consigne, jouait)
+    rejouer_programme(pid, Some(id), consigne, jouait)
 }
 
 struct Consigne {
@@ -181,22 +218,28 @@ struct Consigne {
     retard: f32,
 }
 
+/// `voulu` : l'appareil. Sans lui, la sortie de Windows, avec le son corrigé.
 fn rejouer_programme(
     pid: u32,
-    id: &str,
+    voulu: Option<&str>,
     consigne: impl Fn() -> Consigne,
     jouait: &mut bool,
 ) -> Resultat<()> {
     /// Sans son pendant ce temps, on laisse l'appareil se reposer.
     const SILENCE: Duration = Duration::from_secs(10);
+    let lancement = moteur::lancement();
     let enumerateur = DeviceEnumerator::new()?;
-    let est_principal = || {
+    let principal = || {
         enumerateur
             .get_default_device(Direction::Render)
             .and_then(|a| a.get_id())
-            .is_ok_and(|principal| principal == id)
     };
-    if est_principal() {
+    let id = match voulu {
+        Some(id) => id.to_string(),
+        None => principal()?,
+    };
+    let est_principal = || principal().is_ok_and(|p| p == id);
+    if voulu.is_some() && est_principal() {
         return Err("cet appareil est déjà la sortie principale de Windows".into());
     }
     let format = WaveFormat::new(32, 32, SampleType::Float, FREQUENCE, 2, None);
@@ -211,7 +254,7 @@ fn rejouer_programme(
     let entree = ecoute.get_audiocaptureclient()?;
 
     let mut sortie = enumerateur
-        .get_device(id)
+        .get_device(&id)
         .and_then(|a| a.get_iaudioclient())
         .map_err(|_| "appareil débranché ou éteint")?;
     let mode = StreamMode::PollingShared {
@@ -221,8 +264,9 @@ fn rejouer_programme(
     sortie.initialize_client(&format, Direction::Render, mode, None)?;
     let rendu = sortie.get_audiorenderclient()?;
     ecoute.start_stream()?;
-    noter(id, None);
+    noter(voulu.unwrap_or(EGALISEUR), None);
     *jouait = true;
+    let mut correction = Correction::new(voulu.is_none());
 
     let mut tampon = Tampon::default();
     let mut octets = VecDeque::new();
@@ -231,8 +275,12 @@ fn rejouer_programme(
     let (mut dernier_son, mut verification) = (Instant::now(), Instant::now());
     loop {
         let consigne = consigne();
-        if !consigne.continuer {
+        // Soloist vient d'être relancé : il faut écouter le nouveau.
+        if !consigne.continuer || moteur::lancement() != lancement {
             break;
+        }
+        if voulu.is_none() {
+            egaliseur::battre();
         }
         let _ = evenement.wait_for_event(if joue { 10 } else { 200 });
         while entree.get_next_packet_size()?.unwrap_or(0) > 0 {
@@ -240,21 +288,29 @@ fn rejouer_programme(
             let muet = infos.flags.silent;
             let complet = octets.len() / OCTETS * OCTETS;
             let recu: Vec<u8> = octets.drain(..complet).collect();
-            for o in recu.chunks_exact(OCTETS) {
+            let lire = |o: &[u8]| {
                 let gauche = f32::from_le_bytes([o[0], o[1], o[2], o[3]]);
                 let droite = f32::from_le_bytes([o[4], o[5], o[6], o[7]]);
-                let son = if muet { [0.0; 2] } else { [gauche, droite] };
-                if son != [0.0; 2] {
-                    dernier_son = Instant::now();
-                }
-                tampon.file.push_back(son);
+                if muet { [0.0; 2] } else { [gauche, droite] }
+            };
+            let mut sons: Vec<Son> = recu.chunks_exact(OCTETS).map(lire).collect();
+            if sons.iter().any(|son| *son != [0.0; 2]) {
+                dernier_son = Instant::now();
             }
+            correction.traiter(&mut sons);
+            tampon.file.extend(sons);
         }
 
-        if verification.elapsed() > Duration::from_secs(2) {
+        // Plus souvent pour l'égaliseur : changer de casque ne doit pas laisser un long silence.
+        let pause = if voulu.is_some() { 2000 } else { 400 };
+        if verification.elapsed() > Duration::from_millis(pause) {
             verification = Instant::now();
-            if est_principal() {
-                return Err("cet appareil est déjà la sortie principale de Windows".into());
+            match (voulu.is_some(), est_principal()) {
+                (true, true) => {
+                    return Err("cet appareil est déjà la sortie principale de Windows".into());
+                }
+                (false, false) => break,
+                _ => {}
             }
             // Soloist a pu redémarrer : son ancien numéro ne donnerait plus que du silence.
             if dernier_son.elapsed() > SILENCE && !moteur::existe(pid) {
@@ -440,7 +496,7 @@ mod tests {
                     volume: 1.0,
                     retard: 0.0,
                 };
-                let resultat = rejouer_programme(pid, &appareil.id, consigne, &mut false)
+                let resultat = rejouer_programme(pid, Some(&appareil.id), consigne, &mut false)
                     .map_err(|e| e.to_string());
                 let vus = mesure.join().unwrap();
                 println!("{} : {resultat:?}, son {vus} fois sur 40", appareil.nom);

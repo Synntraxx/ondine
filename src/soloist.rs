@@ -63,6 +63,8 @@ pub struct Etat {
     /// URI de la playlist ou de l'album en cours, vide si on ne sait pas.
     pub contexte: String,
     pub erreur: Option<String>,
+    /// Qualité du morceau en cours : son nom chez Spotify, et ses bits s'il est sans perte.
+    pub qualite: Option<(String, Option<u64>)>,
     position_ms: u64,
     position_date_ms: u64,
     vitesse: f64,
@@ -135,6 +137,10 @@ impl Etat {
                 self.lire_statut(evenement);
                 self.lire_contexte(evenement);
                 self.morceau = lire_morceau(&evenement["item"]);
+                let qualite = &evenement["audio_quality"];
+                self.qualite = qualite["tier"]
+                    .as_str()
+                    .map(|nom| (nom.to_string(), qualite["source_bit_depth"].as_u64()));
                 self.lire_position(&evenement["position"]);
                 self.lire_volume(evenement);
                 self.lire_options(&evenement["options"]);
@@ -212,6 +218,7 @@ impl Etat {
                 ..morceau("Morceau d'essai au titre vraiment très long".into(), 0)
             }),
             volume: 60,
+            qualite: Some(("very_high".into(), None)),
             contexte: "demo:Playlist:2".into(),
             file: (1..=10)
                 .map(|n| morceau(format!("Prochain morceau {n}"), n))

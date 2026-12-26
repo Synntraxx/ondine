@@ -13,7 +13,7 @@ use rustfft::num_complex::Complex;
 use rustfft::{Fft, FftPlanner};
 use wasapi::{AudioClient, Direction, SampleType, StreamMode, WaveFormat};
 
-use crate::moteur;
+use crate::{egaliseur, moteur};
 
 pub const BANDES: usize = 32;
 const FENETRE: usize = 2048;
@@ -117,20 +117,22 @@ fn capter(
     let capture = client.get_audiocaptureclient()?;
     client.start_stream()?;
 
+    let lancement = moteur::lancement();
     let mut octets: VecDeque<u8> = VecDeque::new();
     let mut son = vec![0.0_f32; FENETRE];
     let (mut dernier_son, mut derniere_analyse) = (Instant::now(), Instant::now());
-    while actif.load(Ordering::Relaxed) {
+    while actif.load(Ordering::Relaxed) && moteur::lancement() == lancement {
         let _ = evenement.wait_for_event(100);
         while capture.get_next_packet_size()?.unwrap_or(0) > 0 {
             capture.read_from_device_to_deque(&mut octets)?;
         }
         let complet = octets.len() / OCTETS * OCTETS;
         let recu: Vec<u8> = octets.drain(..complet).collect();
+        let force = egaliseur::compensation();
         son.extend(recu.chunks_exact(OCTETS).map(|o| {
             let gauche = f32::from_le_bytes([o[0], o[1], o[2], o[3]]);
             let droite = f32::from_le_bytes([o[4], o[5], o[6], o[7]]);
-            (gauche + droite) / 2.0
+            (gauche + droite) / 2.0 * force
         }));
         son.drain(..son.len() - FENETRE);
 

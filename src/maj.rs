@@ -142,7 +142,7 @@ fn lire_reponse(reponse: &Value, actuelle: &str, fichiers: &str) -> Resultat<Opt
 }
 
 /// « 1.12.3 » : comparés comme des nombres, sinon 0.10 passerait avant 0.9.
-fn numeros(version: &str) -> Option<Version> {
+pub fn numeros(version: &str) -> Option<Version> {
     let nombres: Vec<u32> = version
         .split('.')
         .map(|n| n.parse().ok())

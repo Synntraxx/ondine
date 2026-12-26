@@ -1,0 +1,163 @@
+//! « Quoi de neuf ? » : une fenêtre, une seule fois, après une mise à jour.
+
+use super::*;
+
+const FICHIER: &str = "version";
+
+type Nouveaute = (Icone, &'static str, &'static str);
+
+/// Les versions, la plus récente en premier. À compléter à chaque publication.
+const VERSIONS: [(&str, &[Nouveaute]); 2] = [
+    (
+        "0.7.0",
+        &[
+            (
+                Icone::Reglages,
+                "Égaliseur",
+                "Six bandes et des modèles tout prêts, dans Réglages > Son. Il corrige aussi la multi-sortie.",
+            ),
+            (
+                Icone::Volume(2),
+                "Même volume pour tous les titres",
+                "La normalisation se choisit dans Réglages > Son.",
+            ),
+            (
+                Icone::Disque,
+                "Qualité du son",
+                "Ondine affiche la qualité que Spotify lui envoie en ce moment.",
+            ),
+            (
+                Icone::Loupe,
+                "Recherche",
+                "Les derniers résultats ne restent plus cachés sous le lecteur.",
+            ),
+        ],
+    ),
+    (
+        "0.6.0",
+        &[
+            (
+                Icone::Sorties,
+                "Multi-sortie",
+                "La musique sur quatre appareils à la fois, avec tes favoris.",
+            ),
+            (
+                Icone::Appareil(true),
+                "Lecture sur ton téléphone",
+                "Ondine montre quand la musique passe ailleurs.",
+            ),
+            (
+                Icone::Oeil(true),
+                "Verre à ton goût",
+                "Flou et ombres dans Réglages > Apparence.",
+            ),
+        ],
+    ),
+];
+
+/// Les versions à montrer, dans leur fenêtre. Vide : elle est fermée.
+#[derive(Default)]
+pub struct Nouveautes {
+    nombre: usize,
+}
+
+impl Nouveautes {
+    /// Au lancement : ce qui est arrivé depuis la dernière version vue.
+    pub fn au_lancement() -> Self {
+        let vue: Option<String> = stockage::lire(FICHIER);
+        // Avant la 0.7, on ne notait rien : un ancien se reconnaît à ses autres fichiers.
+        let ancien = ["reglages", "bibliotheque"]
+            .iter()
+            .any(|nom| stockage::lire::<serde_json::Value>(nom).is_some());
+        let nombre = a_montrer(vue.as_deref(), ancien);
+        if nombre == 0 && vue.as_deref() != Some(maj::ACTUELLE) {
+            stockage::ecrire(FICHIER, &maj::ACTUELLE);
+        }
+        Self { nombre }
+    }
+
+    /// Depuis les réglages, ou pour les captures : la dernière version.
+    pub fn ouvrir(&mut self) {
+        self.nombre = 1;
+    }
+
+    pub fn dessiner(&mut self, ctx: &egui::Context) {
+        if self.nombre == 0 {
+            return;
+        }
+        let mut fini = false;
+        let fenetre = egui::Modal::new(egui::Id::unique("nouveautés"))
+            .frame(Frame::NONE.inner_margin(Margin::same(24)))
+            .show(ctx, |ui| {
+                flou::sous_menu(ui);
+                ui.set_width(430.0);
+                ui.label(RichText::new("Quoi de neuf ?").font(titre(22.0)));
+                ui.add_space(4.0);
+                let hauteur = (ctx.content_rect().height() - 220.0).min(440.0);
+                ScrollArea::vertical().max_height(hauteur).show(ui, |ui| {
+                    ui.set_width(ui.available_width() - 14.0);
+                    for (version, nouveautes) in &VERSIONS[..self.nombre] {
+                        ui.label(RichText::new(format!("Ondine {version}")).color(accent()));
+                        ui.add_space(8.0);
+                        for nouveaute in *nouveautes {
+                            ligne_nouveaute(ui, nouveaute);
+                        }
+                    }
+                });
+                ui.add_space(6.0);
+                fini = pages::bouton_texte(ui, "C'est parti", true);
+            });
+        if fini || fenetre.should_close() {
+            self.nombre = 0;
+            stockage::ecrire(FICHIER, &maj::ACTUELLE);
+        }
+    }
+}
+
+fn ligne_nouveaute(ui: &mut egui::Ui, (icone, nom, detail): &Nouveaute) {
+    ui.horizontal_top(|ui| {
+        let (zone, _) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::hover());
+        vitre::rond(ui.painter(), zone.center(), 18.0, SURVOL, 1.0);
+        dessiner_icone(ui, *icone, zone.center(), 7.5, accent());
+        ui.add_space(6.0);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.label(RichText::new(*nom).font(titre(14.5)));
+            ui.label(RichText::new(*detail).size(12.5).color(DISCRET));
+        });
+    });
+    ui.add_space(10.0);
+}
+
+/// Combien de versions montrer. `vue` : la dernière connue, si on l'avait notée.
+fn a_montrer(vue: Option<&str>, ancien: bool) -> usize {
+    match vue.and_then(maj::numeros) {
+        Some(vue) => VERSIONS
+            .iter()
+            .take_while(|(v, _)| maj::numeros(v) > Some(vue))
+            .count(),
+        None => usize::from(ancien),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn une_seule_fois_par_version() {
+        assert_eq!(a_montrer(Some(VERSIONS[0].0), true), 0);
+        assert_eq!(a_montrer(Some("0.6.0"), true), 1);
+        // Deux mises à jour d'un coup : on montre les deux.
+        assert_eq!(a_montrer(Some("0.5.0"), true), 2);
+        assert_eq!(a_montrer(None, true), 1);
+        // Première installation : rien n'est nouveau.
+        assert_eq!(a_montrer(None, false), 0);
+    }
+
+    #[test]
+    fn la_derniere_version_est_racontee() {
+        assert!(maj::numeros(maj::ACTUELLE) <= maj::numeros(VERSIONS[0].0));
+        assert!(VERSIONS.is_sorted_by(|a, b| maj::numeros(a.0) > maj::numeros(b.0)));
+    }
+}

@@ -74,6 +74,12 @@ pub enum Action {
     Connecter,
     /// Ouvre l'assistant : nouvelle clé, ou mise à jour de Soloist.
     Reparer,
+    /// Ouvre l'appli officielle : certains réglages n'existent que là.
+    OuvrirSpotify,
+    /// Soloist repart avec ses nouveaux réglages.
+    RelancerSoloist,
+    /// Montre les nouveautés de cette version.
+    Nouveautes,
     /// Ouvre la nouvelle version, déjà en place.
     Relancer,
     AnnulerConnexion,
@@ -693,6 +699,7 @@ pub fn accueil(ui: &mut egui::Ui, etat: &Etat, donnees: &Donnees, actions: &mut 
                     actions,
                 );
             }
+            ui.add_space(defilement::marge_basse(ui));
         })
     });
 }
@@ -1721,6 +1728,7 @@ pub fn recherche(ui: &mut egui::Ui, etat: &Etat, donnees: &Donnees, actions: &mu
                 donnees,
                 actions,
             );
+            ui.add_space(defilement::marge_basse(ui));
         })
     });
     // Un clic ou le menu « Lire » : ce titre rejoint ceux joués depuis la recherche.

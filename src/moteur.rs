@@ -5,10 +5,11 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
 
+use crate::{egaliseur, reglages};
 use sysinfo::{Process, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 /// Pas de fenêtre de terminal pour Soloist.
@@ -16,6 +17,60 @@ pub const SANS_FENETRE: u32 = 0x0800_0000;
 
 /// Code de sortie de Soloist s'il s'est arrêté tout seul.
 static ARRET: AtomicI32 = AtomicI32::new(0);
+
+/// Combien de fois Soloist a été lancé : ceux qui l'écoutent savent ainsi qu'il a changé.
+static LANCEMENT: AtomicU32 = AtomicU32::new(0);
+
+pub fn lancement() -> u32 {
+    LANCEMENT.load(Ordering::SeqCst)
+}
+
+/// Lance Soloist. En cas d'échec, l'interface affiche qu'il ne démarre pas.
+fn lancer(chemin: &Path) {
+    let numero = LANCEMENT.fetch_add(1, Ordering::SeqCst) + 1;
+    ARRET.store(0, Ordering::Relaxed);
+    let mut commande = Command::new(chemin);
+    commande.args(["--device-name", "Lecteur Rust", "--ws", "127.0.0.1:9090"]);
+    if let Some(niveau) = reglages::actuels().normalisation.option() {
+        commande.args(["--volume-normalization", niveau]);
+    }
+    let lance = commande
+        .current_dir(chemin.parent().unwrap_or(chemin))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(SANS_FENETRE)
+        .spawn();
+    if let Ok(mut soloist) = lance {
+        thread::spawn(move || {
+            // Arrêté par nous pour être relancé : ce n'est pas une panne.
+            if let Ok(etat) = soloist.wait()
+                && lancement() == numero
+            {
+                ARRET.store(etat.code().unwrap_or(0), Ordering::Relaxed);
+            }
+        });
+    }
+}
+
+/// Ferme Soloist et le rouvre, pour qu'il prenne ses nouveaux réglages. La musique s'arrête.
+pub fn relancer() {
+    thread::spawn(|| {
+        let Some(chemin) = trouver_soloist() else {
+            return;
+        };
+        LANCEMENT.fetch_add(1, Ordering::SeqCst);
+        for _ in 0..50 {
+            let Some(systeme) = lister() else { return };
+            let restants = processus(&systeme, &chemin).map(Process::kill).count();
+            if restants == 0 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        lancer(&chemin);
+    });
+}
 
 /// Pourquoi Soloist ne tourne pas, si on le sait.
 pub fn panne() -> Option<&'static str> {
@@ -40,22 +95,7 @@ impl Moteur {
         // Déjà lancé (à la main, ou resté ouvert) : on le reprend au lieu d'en ouvrir un second.
         let deja_lance = lister().is_some_and(|s| processus(&s, &chemin).next().is_some());
         if !deja_lance {
-            // En cas d'échec, l'interface affiche que Soloist ne démarre pas.
-            let lance = Command::new(&chemin)
-                .args(["--device-name", "Lecteur Rust", "--ws", "127.0.0.1:9090"])
-                .current_dir(chemin.parent().unwrap_or(&chemin))
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .creation_flags(SANS_FENETRE)
-                .spawn();
-            if let Ok(mut soloist) = lance {
-                thread::spawn(move || {
-                    if let Ok(etat) = soloist.wait() {
-                        ARRET.store(etat.code().unwrap_or(0), Ordering::Relaxed);
-                    }
-                });
-            }
+            lancer(&chemin);
         }
         Self {
             chemin: Some(chemin),
@@ -69,6 +109,7 @@ impl Moteur {
 
 impl Drop for Moteur {
     fn drop(&mut self) {
+        egaliseur::quitter();
         if let (Some(chemin), Some(systeme)) = (&self.chemin, lister()) {
             for p in processus(&systeme, chemin) {
                 p.kill();

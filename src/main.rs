@@ -6,6 +6,7 @@
 mod barre_taches;
 mod compte;
 mod defilement;
+mod egaliseur;
 mod fenetre;
 mod filtres;
 mod flou;
@@ -16,6 +17,7 @@ mod maj;
 mod menus;
 mod moteur;
 mod notifs;
+mod nouveautes;
 mod ondes;
 mod pages;
 mod plein_ecran;
@@ -122,6 +124,7 @@ struct Ondine {
     aimes_lances: Option<AimesLances>,
     /// « Plus tard » : la nouvelle version attendra le prochain lancement.
     maj_plus_tard: bool,
+    nouveautes: nouveautes::Nouveautes,
     /// Dernier regard vers les autres appareils, et si Ondine jouait à ce moment-là.
     vu_ailleurs: (Instant, bool),
     memoire: Arc<AtomicU64>,
@@ -193,6 +196,12 @@ impl Ondine {
         let option = |nom: &str| demo && std::env::args().any(|a| a == nom);
         // Le fond d'abord : c'est lui qui trouve la fenêtre, utile aux deux suivants.
         let fond = verre::Fond::new(cc);
+        let mut nouveautes = nouveautes::Nouveautes::default();
+        if option("--nouveautes") {
+            nouveautes.ouvrir();
+        } else if !demo {
+            nouveautes = nouveautes::Nouveautes::au_lancement();
+        }
         // --demo --notifs : de quoi les voir.
         if option("--notifs") {
             let haut = "Ajouté à Playlist 2";
@@ -251,6 +260,7 @@ impl Ondine {
             trouves: stockage::lire("trouves").unwrap_or_default(),
             aimes_lances: None,
             maj_plus_tard: false,
+            nouveautes,
             vu_ailleurs: (Instant::now(), false),
             memoire,
             mesures: Mesures::new(),
@@ -831,6 +841,9 @@ impl Ondine {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }
+            Action::OuvrirSpotify => ouvrir_spotify(),
+            Action::RelancerSoloist => moteur::relancer(),
+            Action::Nouveautes => self.nouveautes.ouvrir(),
             Action::Relancer => {
                 if maj::relancer().is_ok() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -935,7 +948,7 @@ impl Ondine {
         match &self.page {
             Page::Accueil => pages::accueil(ui, etat, donnees, actions),
             Page::Compte => pages::compte(ui, donnees, &mut self.client_id, actions),
-            Page::Reglages => reglages::page(ui, &self.recherches, actions),
+            Page::Reglages => reglages::page(ui, etat, &self.recherches, actions),
             Page::Recherche => pages::recherche(ui, etat, donnees, actions),
             Page::Albums => pages::albums(ui, donnees, actions),
             Page::Aimes => pages::liste(ui, Source::Aimes, None, etat, donnees, actions),
@@ -1237,6 +1250,7 @@ impl eframe::App for Ondine {
 
         poignees_colonnes(ui, ecran.with_max_y(place.top()), menu.right(), cote.left());
         self.confirmer_suppression(ui, &donnees, &mut actions);
+        self.nouveautes.dessiner(ui.ctx());
 
         let ligne = style.progression(place);
         if flottant {
@@ -1750,6 +1764,30 @@ fn bouton_sortie(ui: &mut egui::Ui, haut: f32) {
         .align(egui::RectAlign::TOP_END)
         .gap((reponse.rect.top() - haut).max(0.0) + 10.0)
         .show(reglages::panneau_sortie);
+}
+
+/// Ouvre l'appli Spotify officielle, si elle est installée.
+fn ouvrir_spotify() {
+    use std::os::windows::process::CommandExt;
+    let lancer = |programme: &str, options: &[&str]| {
+        std::process::Command::new(programme)
+            .args(options)
+            .creation_flags(moteur::SANS_FENETRE)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+    };
+    // L'adresse « spotify: » n'existe dans Windows que si l'appli est là.
+    let installee = lancer("reg", &["query", r"HKCR\spotify"]).is_ok_and(|s| s.success());
+    if installee {
+        let _ = lancer("explorer", &["spotify:"]);
+    } else {
+        notifs::dire(
+            Icone::Fermer,
+            "Appli Spotify introuvable",
+            "Elle n'est pas installée sur ce PC.",
+        );
+    }
 }
 
 /// « Lecture sur iPhone », dans la place qui reste à droite du lecteur.
@@ -2476,6 +2514,7 @@ fn main() -> eframe::Result {
     let soloist = moteur.as_ref().map(|m| m.chemin().unwrap_or_default());
     if let Some(chemin) = &soloist {
         sorties::demarrer(chemin.clone());
+        egaliseur::demarrer(chemin.clone());
     }
     let memoire = moteur::suivre_memoire(soloist.clone());
     let icone = eframe::icon_data::from_png_bytes(include_bytes!("../assets/ondine.png"));

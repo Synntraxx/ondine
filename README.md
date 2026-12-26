@@ -23,6 +23,7 @@
 - **Le lecteur** : file d'attente, aléatoire, répétition, volume, vue plein écran.
 - **La recherche** retient tes derniers mots et les titres que tu as lancés depuis elle.
 - **La multi-sortie** : la même musique sur quatre appareils à la fois, chacun avec son volume.
+- **L'égaliseur** : six bandes et des modèles tout prêts, et le même volume pour tous les titres.
 - **Un spectre animé** qui suit vraiment le son.
 - **Le verre liquide** : lecteur, menus et boutons laissent voir ce qui passe dessous.
 - **Ton style** : couleur, fond, police, cinq barres de lecture, forme du spectre, colonnes à réduire.
@@ -120,6 +121,8 @@ cargo test
 | `src/soloist.rs` | Dialogue avec Soloist |
 | `src/spectre.rs` | Analyse du son pour le spectre |
 | `src/sorties.rs` | Multi-sortie |
+| `src/egaliseur.rs` | Égaliseur |
+| `src/nouveautes.rs` | Fenêtre des nouveautés après une mise à jour |
 | `src/notifs.rs` | Notifications |
 | `src/reglages.rs` | Page des réglages |
 | `src/barre_taches.rs` | Boutons dans la barre des tâches |
