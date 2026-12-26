@@ -189,8 +189,8 @@ impl Fond {
             .lerp_to_gamma(self.couleur, self.avance())
     }
 
-    /// `lecteur` : la barre de lecture et ses coins, à assombrir un peu.
-    pub fn dessiner(&mut self, ui: &egui::Ui, pochette: Option<&str>, lecteur: Option<(Rect, u8)>) {
+    /// `lecteur` : la barre de lecture à assombrir un peu. Le lecteur flottant, lui, est en verre.
+    pub fn dessiner(&mut self, ui: &egui::Ui, pochette: Option<&str>, lecteur: Option<Rect>) {
         let zone = ui.ctx().content_rect();
         let leger = reglages::leger();
         if leger != self.leger {
@@ -264,15 +264,8 @@ impl Fond {
             }
         }
         // La barre de lecture, un peu plus sombre que le reste.
-        if let Some((barre, arrondi)) = lecteur {
-            let sombre = if arrondi > 0 { 120 } else { 70 };
-            dessin.rect_filled(barre, arrondi, Color32::from_black_alpha(sombre));
-            if arrondi > 0 {
-                // Détachée du fond : un voile clair et un trait fin.
-                dessin.rect_filled(barre, arrondi, Color32::from_white_alpha(14));
-                let tour = Stroke::new(1.0, filet());
-                dessin.rect_stroke(barre, arrondi, tour, egui::StrokeKind::Inside);
-            }
+        if let Some(barre) = lecteur {
+            dessin.rect_filled(barre, 0, Color32::from_black_alpha(70));
         }
     }
 }

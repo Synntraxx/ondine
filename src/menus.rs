@@ -38,7 +38,7 @@ fn rangee_menu(ui: &mut egui::Ui, devant: Devant, texte: &str, sous_menu: bool) 
         });
     if ouverte || reponse.hovered() || reponse.has_focus() {
         ui.painter()
-            .rect_filled(zone, CornerRadius::same(8), SURVOL);
+            .rect_filled(zone, CornerRadius::same(11), SURVOL);
     }
     let centre = pos2(zone.left() + 20.0, zone.center().y);
     match devant {
@@ -92,7 +92,9 @@ pub fn morceau(
     donnees: &Donnees,
     actions: &mut Actions,
 ) {
-    reponse.context_menu(|ui| contenu_morceau(ui, morceau, playlist, donnees, actions));
+    egui::Popup::context_menu(reponse)
+        .style(flou::style_menu)
+        .show(|ui| contenu_morceau(ui, morceau, playlist, donnees, actions));
 }
 
 /// Bouton « ••• » : le même menu, avec un clic gauche. Vrai tant qu'il est ouvert.
@@ -105,6 +107,7 @@ pub fn bouton_morceau(
 ) -> bool {
     let reponse = bouton_reponse(ui, Icone::Points, 32.0, None, DISCRET, "Plus d'options");
     egui::Popup::menu(&reponse)
+        .style(flou::style_menu)
         .show(|ui| contenu_morceau(ui, morceau, playlist, donnees, actions))
         .is_some()
 }
@@ -116,6 +119,7 @@ fn contenu_morceau(
     donnees: &Donnees,
     actions: &mut Actions,
 ) {
+    flou::sous_menu(ui);
     ui.set_width(236.0);
     ui.spacing_mut().item_spacing.y = 2.0;
     if entree(ui, Icone::Lecture, "Lire") {
@@ -128,7 +132,9 @@ fn contenu_morceau(
     let local = morceau.uri.starts_with("spotify:local:");
     if donnees.connexion == Connexion::Connecte && !local {
         // Par défaut, un clic sur une flèche de défilement fermerait le menu.
-        let config = MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside);
+        let config = MenuConfig::new()
+            .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+            .style(flou::style_menu);
         let bouton = rangee_menu(
             ui,
             Devant::Icone(Icone::Plus),
@@ -171,6 +177,7 @@ fn choisir_playlist(
     donnees: &Donnees,
     actions: &mut Actions,
 ) {
+    flou::sous_menu(ui);
     ui.set_width(250.0);
     ui.spacing_mut().item_spacing.y = 2.0;
     if !donnees.peut_modifier {
@@ -219,7 +226,9 @@ pub fn collection(
     donnees: &Donnees,
     actions: &mut Actions,
 ) {
-    reponse.context_menu(|ui| {
+    let menu = egui::Popup::context_menu(reponse).style(flou::style_menu);
+    menu.show(|ui| {
+        flou::sous_menu(ui);
         ui.set_width(220.0);
         ui.spacing_mut().item_spacing.y = 2.0;
         let page = page(collection.clone());
@@ -329,7 +338,63 @@ fn lien_public(uri: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::lien_public;
+    use super::*;
+
+    /// Le clic droit ouvre le menu sous la souris, posé sur sa plaque de verre.
+    #[test]
+    fn clic_droit_en_verre() {
+        let ctx = egui::Context::default();
+        let ecran = Rect::from_min_size(Pos2::ZERO, vec2(900.0, 700.0));
+        let ici = pos2(100.0, 100.0);
+        let titre_ = Morceau {
+            uri: "spotify:track:a".into(),
+            ..Morceau::default()
+        };
+        let mut temps = 0.0;
+        // Une image avec ces gestes : la zone du verre, s'il y en a un.
+        let mut image = |events: Vec<egui::Event>| {
+            temps += 0.1;
+            let entree = egui::RawInput {
+                screen_rect: Some(ecran),
+                time: Some(temps),
+                events,
+                ..egui::RawInput::default()
+            };
+            let mut sortie = ctx.run_ui(entree, |ui| {
+                let zone = Rect::from_min_size(pos2(50.0, 80.0), vec2(300.0, 40.0));
+                let reponse = ui.interact(zone, egui::Id::unique("ligne"), Sense::click());
+                morceau(
+                    &reponse,
+                    &titre_,
+                    None,
+                    &Donnees::default(),
+                    &mut Vec::new(),
+                );
+            });
+            sortie.textures_delta.clear();
+            sortie.shapes.iter().find_map(|s| match &s.shape {
+                Shape::Callback(verre) => Some(verre.rect),
+                _ => None,
+            })
+        };
+        let bouton = |pressed| {
+            vec![egui::Event::PointerButton {
+                pos: ici,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }]
+        };
+        for _ in 0..2 {
+            assert_eq!(image(vec![egui::Event::PointerMoved(ici)]), None);
+        }
+        image(bouton(true));
+        image(bouton(false));
+        image(vec![]);
+        let verre = image(vec![]).expect("le menu est ouvert");
+        assert!(verre.contains(ici + vec2(20.0, 20.0)));
+        assert!(verre.width() > 236.0 && verre.height() > 60.0, "{verre:?}");
+    }
 
     #[test]
     fn liens_publics() {

@@ -27,7 +27,7 @@ const COMMANDES: [(&str, &str); 5] = [
 ];
 /// (nom, fichier normal, fichier des titres), dans le dossier des polices de Windows.
 pub const POLICES: [(&str, &str, &str); 8] = [
-    ("Segoe UI", "segoeui.ttf", "seguisb.ttf"),
+    ("Segoe UI", "seguisb.ttf", "seguisb.ttf"),
     ("Bahnschrift", "bahnschrift.ttf", "bahnschrift.ttf"),
     ("Calibri", "calibri.ttf", "calibrib.ttf"),
     ("Verdana", "verdana.ttf", "verdanab.ttf"),
@@ -58,18 +58,18 @@ pub enum StyleFond {
     Uni,
 }
 
-/// L'arrondi que Windows 11 donne aux coins des fenêtres.
-pub const COIN_WINDOWS: u8 = 8;
+/// Arrondi du lecteur flottant : de celui des fenêtres de Windows 11 à une pilule.
+const ARRONDIS: std::ops::RangeInclusive<f32> = 8.0..=40.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum StyleLecteur {
     /// Collé en bas, la progression sur toute la largeur.
-    #[default]
     Classique,
     /// Une carte aux coins ronds, détachée des bords.
     Flottant,
     /// La progression sous les boutons, entre les deux temps.
     Centre,
+    #[default]
     FlottantCentre,
     /// Plus fin.
     Compact,
@@ -95,8 +95,17 @@ impl StyleLecteur {
         }
     }
 
-    pub fn arrondi(self) -> u8 {
-        if self.flottant() { COIN_WINDOWS } else { 0 }
+    pub fn arrondi(self) -> f32 {
+        if self.flottant() {
+            actuels().arrondi
+        } else {
+            0.0
+        }
+    }
+
+    /// La pochette suit les coins du lecteur.
+    pub fn arrondi_pochette(self) -> u8 {
+        (self.arrondi() * 0.55).clamp(8.0, 18.0) as u8
     }
 
     /// Le lecteur lui-même, dans la place qui lui est réservée.
@@ -150,6 +159,8 @@ pub struct Reglages {
     /// Laisser voir, en flou, ce qu'il y a derrière la fenêtre.
     pub transparence: bool,
     pub lecteur: StyleLecteur,
+    /// Coins du lecteur flottant.
+    pub arrondi: f32,
     /// Colonnes de gauche et de droite réduites aux images.
     pub reduites: [bool; 2],
     pub menu: Vec<String>,
@@ -204,6 +215,7 @@ impl Default for Reglages {
             fond_force: 65.0,
             transparence: true,
             lecteur: StyleLecteur::default(),
+            arrondi: 26.0,
             reduites: [false; 2],
             menu: cles(&MENU_GAUCHE),
             menu_cache: Vec::new(),
@@ -296,6 +308,7 @@ pub fn charger() {
         *largeur = largeur.clamp(*limites.start(), *limites.end());
     }
     reglages.fond_force = reglages.fond_force.clamp(10.0, 100.0);
+    reglages.arrondi = reglages.arrondi.clamp(*ARRONDIS.start(), *ARRONDIS.end());
     reglages.sortie2_volume = reglages.sortie2_volume.clamp(0.0, 100.0);
     reglages.sortie2_retard = reglages.sortie2_retard.clamp(0.0, RETARD_MAX);
     retenir(reglages);
@@ -443,7 +456,7 @@ pub fn page(ui: &mut egui::Ui, recherches: &[String], actions: &mut Actions) {
                 Categorie::Performances => performances(ui, &mut r),
                 Categorie::General => general(ui, &mut r, recherches, actions),
             }
-            ui.add_space(defilement::MARGE_BASSE);
+            ui.add_space(defilement::marge_basse(ui));
         })
     });
     if r != *avant {
@@ -556,6 +569,9 @@ fn lecteur(ui: &mut egui::Ui, r: &mut Reglages) {
             ],
             apercu_lecteur,
         );
+        if r.lecteur.flottant() {
+            ligne_curseur(ui, "Arrondi", &mut r.arrondi, ARRONDIS, "px");
+        }
     });
     bloc(ui, "Spectre", |ui| {
         choix(
@@ -695,9 +711,10 @@ fn onglet(ui: &mut egui::Ui, largeur: f32, icone: Icone, nom: &str, choisi: bool
     } else {
         (SURVOL, TEXTE)
     };
-    ui.painter().rect_filled(zone, 12, fond);
+    let rayon = zone.height() / 2.0;
+    vitre::poser(ui.painter(), zone, rayon, fond, 1.0);
     if !choisi && (reponse.hovered() || reponse.has_focus()) {
-        ui.painter().rect_filled(zone, 12, SURVOL);
+        ui.painter().rect_filled(zone, rayon, SURVOL);
     }
     // L'icône et le nom, centrés ensemble.
     let milieu = zone.center().y;
@@ -710,17 +727,20 @@ fn onglet(ui: &mut egui::Ui, largeur: f32, icone: Icone, nom: &str, choisi: bool
 
 /// Un groupe de réglages, dans une carte.
 fn bloc(ui: &mut egui::Ui, nom: &str, contenu: impl FnOnce(&mut egui::Ui)) {
-    Frame::NONE
-        .fill(Color32::from_white_alpha(9))
-        .stroke(Stroke::new(1.0, filet()))
-        .corner_radius(CornerRadius::same(14))
+    // Sa place dans le dessin est réservée : sa taille n'est connue qu'à la fin.
+    let fond = ui.painter().add(Shape::Noop);
+    let zone = Frame::NONE
         .inner_margin(Margin::symmetric(18, 14))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(RichText::new(nom).font(titre(17.0)));
             ui.add_space(4.0);
             contenu(ui);
-        });
+        })
+        .response
+        .rect;
+    let verre = vitre::forme(zone, 22.0, Color32::from_white_alpha(10), 0.7);
+    ui.painter().set(fond, verre);
     ui.add_space(8.0);
 }
 
@@ -899,6 +919,7 @@ fn ligne_curseur(
 pub fn panneau_sortie(ui: &mut egui::Ui) {
     let avant = actuels();
     let mut r = (*avant).clone();
+    flou::sous_menu(ui);
     ui.set_width(340.0);
     Frame::NONE
         .inner_margin(Margin::symmetric(8, 6))
@@ -1103,12 +1124,11 @@ fn option(ui: &mut egui::Ui, nom: &str, aide: &str, valeur: &mut bool) {
     let sous = haut + vec2(0.0, 19.0 - milieu_majuscules(ui, &petite));
     ui.painter().galley(sous, explication, DISCRET);
     let part = ui.ctx().animate_bool(reponse.id, *valeur);
-    let rail = Rect::from_center_size(pos2(zone.right() - 22.0, zone.center().y), vec2(42.0, 24.0));
+    let rail = Rect::from_center_size(pos2(zone.right() - 26.0, zone.center().y), vec2(46.0, 24.0));
     let fond = RAIL.lerp_to_gamma(accent(), part);
-    ui.painter().rect_filled(rail, 12, fond);
-    let x = egui::lerp(rail.left() + 12.0..=rail.right() - 12.0, part);
-    ui.painter()
-        .circle_filled(pos2(x, rail.center().y), 9.0, TEXTE);
+    vitre::poser(ui.painter(), rail, 12.0, fond, 0.5);
+    let x = egui::lerp(rail.left() + 15.0..=rail.right() - 15.0, part);
+    boule(ui.painter(), pos2(x, rail.center().y), vec2(28.0, 19.0));
 }
 
 /// Une liste dont chaque ligne peut monter, descendre ou être cachée.

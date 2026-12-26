@@ -104,7 +104,7 @@ pub fn bibliotheque(
     let hauteur = if reglages.logo { 64.0 } else { 46.0 };
     let haut = Rect::from_min_size(zone.min, vec2(zone.width(), hauteur));
     fenetre::poignee(ui, haut, "logo");
-    vol::colonne(zone);
+    vol::colonne(zone.with_max_y(zone.bottom() - defilement::sous_lecteur(ui, zone.bottom())));
     let coin = pos2(haut.right() - 26.0, haut.center().y);
     bouton_volet(ui, coin, true, false);
     if reglages.logo {
@@ -149,7 +149,7 @@ pub fn bibliotheque(
             }
             rubrique(ui, "Playlists");
             playlists(ui, page, etat, niveaux, donnees, actions);
-            ui.add_space(defilement::MARGE_BASSE);
+            ui.add_space(defilement::marge_basse(ui));
         })
     });
     change
@@ -184,7 +184,7 @@ pub fn case_reduite(ui: &mut egui::Ui, nom: &str, choisie: bool) -> (Rect, egui:
     let carre = Rect::from_center_size(zone.center(), Vec2::splat(50.0));
     reponse.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, nom));
     if choisie || reponse.hovered() || reponse.has_focus() || reponse.context_menu_opened() {
-        ui.painter().rect_filled(carre, ARRONDI, SURVOL);
+        vitre::poser(ui.painter(), carre, 14.0, SURVOL, 0.7);
     }
     let reponse = reponse
         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -201,7 +201,7 @@ pub fn defiler_reduite(ui: &mut egui::Ui, cle: &str, contenu: impl FnOnce(&mut e
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             contenu(ui);
-            ui.add_space(defilement::MARGE_BASSE);
+            ui.add_space(defilement::marge_basse(ui));
         });
 }
 
@@ -219,7 +219,7 @@ pub fn bibliotheque_reduite(
     let reglages = reglages::actuels();
     let haut = zone.with_max_y(zone.top() + 64.0);
     fenetre::poignee(ui, haut, "logo");
-    vol::colonne(zone);
+    vol::colonne(zone.with_max_y(zone.bottom() - defilement::sous_lecteur(ui, zone.bottom())));
     bouton_volet(ui, haut.center(), true, true);
     ui.add_space(64.0);
     let connecte = donnees.connexion == Connexion::Connecte;
@@ -410,10 +410,7 @@ fn champ_recherche(
     }
     if ouvert {
         let debut = actions.len();
-        let cadre = Frame::popup(ui.style())
-            .fill(MENU.lerp_to_gamma(accent(), 0.05))
-            .corner_radius(CornerRadius::same(14))
-            .inner_margin(Margin::same(8));
+        let cadre = Frame::NONE.inner_margin(Margin::same(8));
         // Jusqu'à la barre de lecture, pas plus bas.
         let bas = ui.ctx().content_rect().bottom() - reglages::actuels().lecteur.hauteur() - 12.0;
         let place = bas - zone.bottom() - 6.0 - 18.0;
@@ -422,6 +419,7 @@ fn champ_recherche(
             .fixed_pos(zone.left_bottom() + vec2(0.0, 6.0))
             .show(ui.ctx(), |ui| {
                 cadre.show(ui, |ui| {
+                    flou::sous_menu(ui);
                     ui.set_width(zone.width().max(330.0) - 18.0);
                     recherches_passees(ui, place, recherches, trouves, actions);
                 });
@@ -576,18 +574,9 @@ fn croix_popup(ui: &mut egui::Ui, ligne: Rect) -> bool {
 
 /// Un champ avec sa loupe, et une croix pour l'effacer. Arrondi comme les boutons du menu.
 fn champ(ui: &mut egui::Ui, zone: Rect, texte: &mut String, indication: &str) -> egui::Response {
-    let bord = if reglages::actuels().bordures {
-        RAIL
-    } else {
-        Color32::TRANSPARENT
-    };
-    ui.painter().rect(
-        zone,
-        CornerRadius::same(ARRONDI),
-        SURVOL,
-        Stroke::new(1.0, bord),
-        egui::StrokeKind::Inside,
-    );
+    // Creusé dans le verre plutôt que posé dessus : un fond sombre.
+    let fond = Color32::from_black_alpha(60);
+    vitre::poser(ui.painter(), zone, zone.height() / 2.0, fond, 0.8);
     let loupe = pos2(zone.left() + 20.0, zone.center().y);
     dessiner_icone(ui, Icone::Loupe, loupe, 7.0, TEXTE);
     let croix = if texte.is_empty() { 12.0 } else { 32.0 };
@@ -888,7 +877,7 @@ pub fn artiste(
             });
             ui.add_space(24.0);
             a_propos(ui, artiste, donnees);
-            ui.add_space(defilement::MARGE_BASSE);
+            ui.add_space(defilement::marge_basse(ui));
         })
     });
 }
@@ -1105,9 +1094,11 @@ pub fn discographie(
             let texte = RichText::new(nom).size(12.5).color(couleur);
             let bouton = egui::Button::new(texte)
                 .fill(fond)
-                .corner_radius(CornerRadius::same(ARRONDI_BOUTON))
+                .corner_radius(CornerRadius::same(13))
                 .min_size(vec2(56.0, 26.0));
-            if ui.add(bouton).clicked() {
+            let reponse = ui.add(bouton);
+            vitre::poser(ui.painter(), reponse.rect, 13.0, Color32::TRANSPARENT, 0.8);
+            if reponse.clicked() {
                 filtre = choix;
             }
         }
@@ -1308,14 +1299,9 @@ pub fn liste(
     // En dernier, par-dessus les titres : ils se voient flous au travers.
     let id = egui::Id::unique("fond de l'en-tête");
     ui.interact(carte, id, Sense::click());
-    flou::poser(ui, carte, 14.0);
-    ui.painter().rect(
-        carte,
-        CornerRadius::same(14),
-        Color32::from_white_alpha(12),
-        Stroke::new(1.0, filet()),
-        egui::StrokeKind::Inside,
-    );
+    // L'ombre et les reflets débordent un peu de la page.
+    let dessin = ui.painter().with_clip_rect(ui.clip_rect().expand(20.0));
+    flou::poser(&dessin, carte, flou::Verre::panneau(24.0));
     let mut dedans = ui.new_child(UiBuilder::new().max_rect(carte.shrink(12.0)));
     let choisis = choisis.as_ref().map(|c| c.as_slice());
     entete_liste(
@@ -1394,7 +1380,9 @@ fn outils_liste(ui: &mut egui::Ui, zone: Rect, selection: &mut Selection, avec_a
         "Trier"
     };
     let reponse = bouton_texte_reponse(&mut ui, nom, trie);
-    egui::Popup::menu(&reponse).show(|ui| {
+    let menu = egui::Popup::menu(&reponse).style(flou::style_menu);
+    menu.show(|ui| {
+        flou::sous_menu(ui);
         ui.set_width(180.0);
         ui.spacing_mut().item_spacing.y = 2.0;
         for (tri, nom) in TRIS {
@@ -1424,8 +1412,7 @@ fn entete_liste(
         match collection {
             Some(c) => peindre_pochette(ui, c.image.as_deref(), zone, 12),
             None => {
-                ui.painter()
-                    .rect_filled(zone, CornerRadius::same(12), accent());
+                vitre::poser(ui.painter(), zone, 16.0, accent(), 1.3);
                 dessiner_icone(ui, Icone::Coeur(true), zone.center(), 26.0, sur_accent());
             }
         }
@@ -1869,9 +1856,10 @@ fn bouton_texte_reponse(ui: &mut egui::Ui, texte: &str, principal: bool) -> egui
     let (zone, reponse) = ui.allocate_exact_size(taille, Sense::click());
     let reponse = reponse.on_hover_cursor(egui::CursorIcon::PointingHand);
     reponse.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, texte));
-    ui.painter().rect_filled(zone, ARRONDI_BOUTON, fond);
+    let rayon = zone.height() / 2.0;
+    vitre::poser(ui.painter(), zone, rayon, fond, 1.0);
     if reponse.hovered() || reponse.has_focus() {
-        ui.painter().rect_filled(zone, ARRONDI_BOUTON, SURVOL);
+        ui.painter().rect_filled(zone, rayon, SURVOL);
     }
     ecrire(ui, zone.center(), Align::Center, texte, police, couleur);
     reponse

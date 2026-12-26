@@ -25,6 +25,7 @@ mod spectre;
 mod stockage;
 mod verre;
 mod visibilite;
+mod vitre;
 mod vol;
 
 use std::collections::HashSet;
@@ -58,9 +59,12 @@ const IMAGE: Duration = Duration::from_millis(17);
 const TEXTE: Color32 = Color32::from_rgb(245, 241, 238);
 const DISCRET: Color32 = Color32::from_rgb(184, 178, 181);
 /// Coins des boutons, des lignes survolées et du champ de recherche.
-const ARRONDI: u8 = 10;
-/// Coins des boutons avec du texte.
-const ARRONDI_BOUTON: u8 = 7;
+const ARRONDI: u8 = 13;
+/// Coins des petites lignes et des listes à ranger.
+const ARRONDI_BOUTON: u8 = 12;
+const ARRONDI_MENU: f32 = 18.0;
+/// Le verre clair du bouton lecture et des boules.
+const GOUTTE: Color32 = Color32::from_rgba_premultiplied(66, 66, 66, 66);
 
 /// Police demi-grasse, pour les titres.
 fn titre(taille: f32) -> FontId {
@@ -259,9 +263,9 @@ impl Ondine {
         let place_spectre = r.spectre_place;
         if place_spectre == ondes::Place::Entier {
             // Derrière tout le reste, d'un bord à l'autre ; le trait du tour reste visible.
-            let bord = if style.flottant() { 1.0 } else { 0.0 };
+            let bord = if style.flottant() { 1.5 } else { 0.0 };
             let place = tout.shrink(bord).with_min_y(tout.top() + 8.0);
-            let rayon = (f32::from(style.arrondi()) - bord).max(0.0);
+            let rayon = (style.arrondi() - bord).max(0.0);
             self.dessiner_spectre(ui, place, Some(rayon));
         }
         let position = self.position(etat);
@@ -296,12 +300,8 @@ impl Ondine {
             let id = egui::Id::unique("morceau en cours");
             let reponse = ui.interact(gauche, id, Sense::click());
             menus::morceau(&reponse, morceau, None, donnees, actions);
-            peindre_pochette(
-                ui,
-                morceau.vignette.as_deref(),
-                image,
-                reglages::COIN_WINDOWS,
-            );
+            let coin = style.arrondi_pochette();
+            peindre_pochette(ui, morceau.vignette.as_deref(), image, coin);
             let texte = Rect::from_min_max(
                 pos2(image.right() + 14.0, gauche.top()),
                 gauche.max - vec2(44.0, 0.0),
@@ -415,7 +415,7 @@ impl Ondine {
                             } else {
                                 (Icone::Lecture, "play", "Lecture")
                             };
-                            if bouton(ui, icone, 44.0, Some(TEXTE), NOIR, aide) {
+                            if bouton(ui, icone, 44.0, Some(GOUTTE), TEXTE, aide) {
                                 self.client.envoyer(commande);
                             }
                         }
@@ -482,17 +482,23 @@ impl Ondine {
         let part = position as f32 / duree.max(1) as f32;
         let x = zone.left() + part.min(1.0) * zone.width();
         let actif = duree > 0 && (reponse.hovered() || reponse.dragged());
-        let ligne = zone.with_max_y(zone.top() + if actif { 6.0 } else { 3.0 });
+        // Un peu plus épaisse quand elle flotte dans le verre.
+        let fine = if arrondi > 0 { 5.0 } else { 3.0 };
+        let ligne = zone.with_max_y(zone.top() + if actif { 7.0 } else { fine });
         ui.painter().rect_filled(ligne, arrondi, RAIL);
         ui.painter()
             .rect_filled(ligne.with_max_x(x), arrondi, self.fond.couleur());
         if actif {
             // La boule est centrée sur la ligne, et dépasse donc un peu au-dessus de la barre.
-            let x = x.clamp(zone.left() + 6.0, zone.right() - 6.0);
+            let x = x.clamp(zone.left() + 8.0, zone.right() - 8.0);
+            let centre = pos2(x, ligne.center().y);
             let calque = egui::LayerId::new(egui::Order::Middle, id);
-            ui.ctx()
-                .layer_painter(calque)
-                .circle_filled(pos2(x, ligne.center().y), 6.0, TEXTE);
+            let dessin = if ui.layer_id().order == egui::Order::Background {
+                ui.ctx().layer_painter(calque)
+            } else {
+                ui.painter().clone()
+            };
+            boule(&dessin, centre, vec2(24.0, 16.0));
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         position
@@ -793,15 +799,12 @@ impl Ondine {
             return;
         };
         let a_moi = donnees.a_moi(playlist);
-        let cadre = Frame::NONE
-            .fill(MENU)
-            .stroke(Stroke::new(1.0, filet()))
-            .corner_radius(CornerRadius::same(14))
-            .inner_margin(Margin::same(22));
+        let cadre = Frame::NONE.inner_margin(Margin::same(22));
         let mut fini = false;
         let fenetre = egui::Modal::new(egui::Id::unique("suppression"))
             .frame(cadre)
             .show(ui.ctx(), |ui| {
+                flou::sous_menu(ui);
                 ui.set_width(380.0);
                 let (question, detail, oui) = if a_moi {
                     (
@@ -849,8 +852,7 @@ impl Ondine {
     fn annoncer_version(&mut self, ui: &mut egui::Ui, version: &str, actions: &mut Actions) {
         let largeur = ui.available_width() - 16.0;
         let (zone, _) = ui.allocate_exact_size(vec2(largeur, 52.0), Sense::hover());
-        ui.painter()
-            .rect_filled(zone, CornerRadius::same(12), SURVOL);
+        vitre::poser(ui.painter(), zone, 18.0, SURVOL, 0.8);
         let mut boutons = ui.new_child(
             UiBuilder::new()
                 .max_rect(zone.shrink2(vec2(9.0, 0.0)))
@@ -1069,8 +1071,9 @@ impl eframe::App for Ondine {
         let style = reglages::actuels().lecteur;
         let fenetre = ui.max_rect();
         let place = fenetre.with_min_y(fenetre.bottom() - style.hauteur());
-        let lecteur = (style.cadre(place), style.arrondi());
-        self.fond.dessiner(ui, pochette, Some(lecteur));
+        let flottant = style.flottant();
+        self.fond
+            .dessiner(ui, pochette, (!flottant).then_some(place));
 
         // Aucun cadre : tout est posé directement sur le verre.
         let marges = |gauche: i8, droite: i8, haut: i8, bas: i8| {
@@ -1082,17 +1085,23 @@ impl eframe::App for Ondine {
             })
         };
 
-        let barre = egui::Panel::bottom("lecture")
-            .resizable(false)
-            .show_separator_line(false)
-            .exact_size(style.hauteur())
-            .frame(Frame::NONE)
-            .show(ui, |ui| {
-                self.barre_lecture(ui, &etat, &donnees, &mut actions)
-            })
-            .response
-            .rect;
+        // Flottant, il est dessiné à la fin, par-dessus les pages qui glissent dessous.
+        if !flottant {
+            egui::Panel::bottom("lecture")
+                .resizable(false)
+                .show_separator_line(false)
+                .exact_size(style.hauteur())
+                .frame(Frame::NONE)
+                .show(ui, |ui| {
+                    self.barre_lecture(ui, &etat, &donnees, &mut actions)
+                });
+        }
         let ecran = ui.max_rect();
+        let bas_traits = if flottant {
+            fenetre.bottom()
+        } else {
+            place.top()
+        };
         let reglages = reglages::actuels();
         let [largeur_gauche, largeur_droite] = reglages::colonnes(ecran.width());
         let [gauche_reduite, droite_reduite] = reglages.reduites;
@@ -1136,7 +1145,7 @@ impl eframe::App for Ondine {
             .rect;
         ui.painter().vline(
             menu.right(),
-            menu.top()..=barre.top(),
+            menu.top()..=bas_traits,
             Stroke::new(1.0, filet()),
         );
         egui::Panel::top("titre")
@@ -1198,7 +1207,7 @@ impl eframe::App for Ondine {
             .rect;
         ui.painter().vline(
             cote.left(),
-            cote.top()..=barre.top(),
+            cote.top()..=bas_traits,
             Stroke::new(1.0, filet()),
         );
         egui::CentralPanel::default()
@@ -1207,13 +1216,31 @@ impl eframe::App for Ondine {
                 self.page_centrale(ui, &etat, &donnees, &mut actions)
             });
 
-        poignees_colonnes(ui, ecran.with_max_y(barre.top()), menu.right(), cote.left());
+        poignees_colonnes(ui, ecran.with_max_y(place.top()), menu.right(), cote.left());
         self.confirmer_suppression(ui, &donnees, &mut actions);
 
-        // Posée en dernier : elle passe devant les listes, même un peu au-dessus de la ligne.
-        let ligne = style.progression(barre);
-        let pleine = !style.flottant() && !style.centre();
-        self.progression(ui, &etat, ligne, if pleine { 0 } else { 2 });
+        let ligne = style.progression(place);
+        if flottant {
+            let cadre = style.cadre(place);
+            egui::Area::new(egui::Id::unique("lecteur flottant"))
+                .order(egui::Order::Middle)
+                .fixed_pos(cadre.min)
+                .constrain(false)
+                .fade_in(false)
+                .show(ui.ctx(), |ui| {
+                    // L'ombre dépasse de la zone.
+                    ui.set_clip_rect(fenetre);
+                    ui.allocate_rect(cadre, Sense::hover());
+                    let verre = flou::Verre::panneau(style.arrondi());
+                    flou::poser(ui.painter(), cadre, verre);
+                    let mut ui = ui.new_child(UiBuilder::new().max_rect(place));
+                    self.barre_lecture(&mut ui, &etat, &donnees, &mut actions);
+                    self.progression(&ui, &etat, ligne, 3);
+                });
+        } else {
+            // Posée en dernier : elle passe devant les listes, même un peu au-dessus de la ligne.
+            self.progression(ui, &etat, ligne, if style.centre() { 3 } else { 0 });
+        }
         vol::dessiner(ui, &mut self.vols);
 
         // On libère les données avant d'agir : les actions en ont besoin aussi.
@@ -1308,9 +1335,10 @@ fn curseur(
     couleur: Color32,
 ) -> egui::Response {
     let (debut, fin) = (*plage.start(), *plage.end());
+    // egui gère la souris et le clavier ; le dessin, lui, est à nous.
     let reponse = ui
         .scope(|ui| {
-            ui.visuals_mut().selection.bg_fill = couleur;
+            ui.set_opacity(0.0);
             ui.add_enabled(actif, Slider::new(valeur, plage).show_value(false))
         })
         .inner;
@@ -1318,14 +1346,23 @@ fn curseur(
     let rayon = zone.height() / 2.5;
     let course = zone.width() - 2.0 * rayon;
     let x = zone.left() + rayon + (*valeur - debut) / (fin - debut) * course;
-    let gonfle = if reponse.hovered() || reponse.dragged() {
-        1.5
+    let milieu = zone.center().y;
+    let rail = Rect::from_x_y_ranges(zone.x_range(), milieu - 3.0..=milieu + 3.0);
+    ui.painter().rect_filled(rail, 3, RAIL);
+    ui.painter().rect_filled(rail.with_max_x(x), 3, couleur);
+    let taille = if reponse.hovered() || reponse.dragged() {
+        vec2(28.0, 19.0)
     } else {
-        0.5
+        vec2(24.0, 16.0)
     };
-    ui.painter()
-        .circle_filled(pos2(x, zone.center().y), rayon + gonfle, TEXTE);
+    boule(ui.painter(), pos2(x, milieu), taille);
     reponse
+}
+
+/// La boule d'un curseur ou d'un interrupteur : une goutte de verre qui grossit ce qu'elle couvre.
+fn boule(dessin: &egui::Painter, centre: Pos2, taille: Vec2) {
+    let zone = Rect::from_center_size(centre, taille);
+    flou::poser(dessin, zone, flou::Verre::goutte(taille.y / 2.0, GOUTTE));
 }
 
 /// Panneau de droite : le morceau en cours, en grand.
@@ -1367,7 +1404,8 @@ fn en_cours(ui: &mut egui::Ui, etat: &Etat, donnees: &Donnees, actions: &mut Act
     ui.label(RichText::new(entete).font(titre(20.0)));
     ui.add_space(8.0);
     let largeur = ui.available_width() - 10.0;
-    if ui.available_height() < largeur + 290.0 {
+    let bas = ui.max_rect().bottom();
+    if ui.available_height() - defilement::sous_lecteur(ui, bas) < largeur + 290.0 {
         // Petite fenêtre : tout sur une ligne, et la place restante à la file d'attente.
         const COTE: f32 = 72.0;
         let (zone, reponse) = ui.allocate_exact_size(vec2(largeur, COTE), Sense::click());
@@ -1586,7 +1624,7 @@ fn carte(
     peindre_pochette(ui, url, image, 10);
     let centre = image.right_bottom() - Vec2::splat(24.0);
     if actif {
-        ui.painter().circle_filled(centre, 17.0, accent());
+        vitre::rond(ui.painter(), centre, 17.0, accent(), 1.2);
         dessiner_icone(ui, Icone::Lecture, centre, 6.5, sur_accent());
     }
     let texte = Rect::from_min_max(
@@ -1617,7 +1655,7 @@ fn survol(ui: &egui::Ui, zone: Rect, gauche: f32, droite: f32) {
     let limite = ui.clip_rect().expand2(vec2(gauche.max(droite), 0.0));
     let mut dessin = ui.painter().clone();
     dessin.set_clip_rect(limite);
-    dessin.rect_filled(fond, CornerRadius::same(ARRONDI), SURVOL);
+    vitre::poser(&dessin, fond, f32::from(ARRONDI), SURVOL, 0.55);
 }
 
 fn ligne(
@@ -1687,6 +1725,7 @@ fn bouton_sortie(ui: &mut egui::Ui) {
     let reponse = bouton_reponse(ui, Icone::Sorties, 32.0, None, couleur, "Double sortie");
     egui::Popup::menu(&reponse)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .style(flou::style_menu)
         .show(reglages::panneau_sortie);
 }
 
@@ -1856,7 +1895,14 @@ fn bouton_reponse(
     };
     if let Some(fond) = fond {
         let rayon = taille / 2.0 + if actif { 1.0 } else { 0.0 };
-        ui.painter().circle_filled(zone.center(), rayon, fond);
+        if taille >= 44.0 && flou::possible() {
+            // Le grand bouton lecture : une vraie goutte, qui déforme le spectre derrière elle.
+            let teinte = if actif { fond + SURVOL } else { fond };
+            let goutte = Rect::from_center_size(zone.center(), Vec2::splat(rayon * 2.0));
+            flou::poser(ui.painter(), goutte, flou::Verre::goutte(rayon, teinte));
+        } else {
+            vitre::rond(ui.painter(), zone.center(), rayon, fond, 1.0);
+        }
     }
     dessiner_icone(ui, icone, zone.center(), 7.5, couleur);
     reponse
@@ -2263,6 +2309,15 @@ fn charger_polices(ctx: &egui::Context) {
             famille.insert(0, fichier.into());
         }
     }
+    // Les signes que la police n'a pas (flèches, notes, étoiles…) : ceux de Windows.
+    const SIGNES: &str = "seguisym.ttf";
+    if let Ok(donnees) = std::fs::read(format!(r"C:\Windows\Fonts\{SIGNES}")) {
+        let donnees = Arc::new(FontData::from_owned(donnees));
+        polices.font_data.insert(SIGNES.into(), donnees);
+        for famille in polices.families.values_mut() {
+            famille.insert(1.min(famille.len()), SIGNES.into());
+        }
+    }
     ctx.set_fonts(polices);
 }
 
@@ -2280,7 +2335,7 @@ fn appliquer_style(ctx: &egui::Context) {
         // Les menus restent opaques, pour bien se lire.
         v.window_fill = MENU;
         v.window_stroke = Stroke::new(1.0, filet());
-        v.menu_corner_radius = CornerRadius::same(12);
+        v.menu_corner_radius = CornerRadius::same(ARRONDI_MENU as u8);
         v.slider_trailing_fill = true;
         v.handle_shape = egui::style::HandleShape::Circle;
         v.selection.bg_fill = accent();

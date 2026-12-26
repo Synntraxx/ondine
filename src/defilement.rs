@@ -115,23 +115,21 @@ pub fn vertical_avec<R>(
         ui.ctx().request_repaint();
     }
     let x = zone.right() - FLECHE / 2.0;
+    let bas = sortie.inner_rect.bottom();
+    let bas = bas - sous_lecteur(ui, bas);
     let fleches = [
         (
             Icone::Haut,
             pos2(x, zone.top() + haut + FLECHE / 2.0),
             "Monter",
         ),
-        (
-            Icone::Bas,
-            pos2(x, sortie.inner_rect.bottom() - FLECHE / 2.0 - 10.0),
-            "Descendre",
-        ),
+        (Icone::Bas, pos2(x, bas - FLECHE / 2.0 - 10.0), "Descendre"),
     ];
     dessiner_fleches(ui, id, &mut suivi, (page - haut) * 0.8, maximum, fleches);
     if maximum > 1.0 && reglages::actuels().barres {
         let rail = Rect::from_x_y_ranges(
             x - 7.0..=x + 7.0,
-            zone.top() + haut + FLECHE + 4.0..=sortie.inner_rect.bottom() - FLECHE - 14.0,
+            zone.top() + haut + FLECHE + 4.0..=bas - FLECHE - 14.0,
         );
         barre(ui, id.with("barre"), &mut suivi, rail, page, maximum);
     }
@@ -139,8 +137,22 @@ pub fn vertical_avec<R>(
     sortie.inner
 }
 
-/// Espace laissé sous le dernier élément d'une liste.
-pub const MARGE_BASSE: f32 = 16.0;
+/// Ce que le lecteur flottant couvre d'une zone qui descend jusqu'à `bas`.
+pub fn sous_lecteur(ui: &egui::Ui, bas: f32) -> f32 {
+    let style = reglages::actuels().lecteur;
+    // Les menus passent devant le lecteur.
+    if !style.flottant() || ui.layer_id().order != egui::Order::Background {
+        return 0.0;
+    }
+    let lecteur = ui.ctx().content_rect().bottom() - style.hauteur();
+    (bas - lecteur).clamp(0.0, style.hauteur())
+}
+
+/// Espace laissé sous le dernier élément d'une liste. Elle glisse sous le lecteur flottant,
+/// mais sa fin doit pouvoir remonter au-dessus.
+pub fn marge_basse(ui: &egui::Ui) -> f32 {
+    16.0 + sous_lecteur(ui, ui.clip_rect().bottom())
+}
 
 /// Comme `ScrollArea::show_rows` : ne dessine que les lignes visibles, mais avec une marge en bas.
 pub fn rangees<R>(
@@ -164,7 +176,7 @@ pub fn rangees_sous<R>(
 ) -> ScrollAreaOutput<R> {
     let pas = hauteur + ui.spacing().item_spacing.y;
     zone.show_viewport(ui, |ui, vue| {
-        ui.set_height((marge + pas * nombre as f32 + MARGE_BASSE).max(0.0));
+        ui.set_height((marge + pas * nombre as f32 + marge_basse(ui)).max(0.0));
         let debut = (((vue.min.y - marge) / pas).floor().max(0.0) as usize).min(nombre);
         let fin = (((vue.max.y - marge) / pas).ceil().max(0.0) as usize + 1).min(nombre);
         let haut = ui.max_rect().top() + marge;
@@ -262,7 +274,11 @@ fn barre(ui: &egui::Ui, id: Id, suivi: &mut Suivi, rail: Rect, page: f32, maximu
         ui.data_mut(|d| d.remove::<f32>(id));
     }
     let actif = reponse.hovered() || reponse.is_pointer_button_down_on();
-    let (largeur, couleur) = if actif { (8.0, DISCRET) } else { (5.0, RAIL) };
+    let (largeur, couleur, eclat) = if actif {
+        (9.0, DISCRET, 1.0)
+    } else {
+        (6.0, RAIL, 0.7)
+    };
     let fine = |haut: f32, bas: f32| {
         Rect::from_x_y_ranges(
             rail.center().x - largeur / 2.0..=rail.center().x + largeur / 2.0,
@@ -272,7 +288,13 @@ fn barre(ui: &egui::Ui, id: Id, suivi: &mut Suivi, rail: Rect, page: f32, maximu
     let dessin = ui.painter();
     dessin.rect_filled(fine(rail.top(), rail.bottom()), largeur / 2.0, SURVOL);
     let haut = sommet(suivi.position);
-    dessin.rect_filled(fine(haut, haut + taille), largeur / 2.0, couleur);
+    vitre::poser(
+        dessin,
+        fine(haut, haut + taille),
+        largeur / 2.0,
+        couleur,
+        eclat,
+    );
 }
 
 /// Rapproche la position de la cible. Un coup de molette reprend la main.
@@ -332,6 +354,45 @@ fn dessiner_fleches(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// La liste glisse sous le lecteur flottant, mais sa dernière ligne remonte au-dessus.
+    #[test]
+    fn la_derniere_ligne_reste_visible() {
+        let style = reglages::actuels().lecteur;
+        assert!(style.flottant());
+        let ctx = egui::Context::default();
+        let ecran = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+        let mut derniere = Rect::NOTHING;
+        let mut fin = 0.0;
+        for _ in 0..3 {
+            let entree = egui::RawInput {
+                screen_rect: Some(ecran),
+                ..egui::RawInput::default()
+            };
+            let mut sortie = ctx.run_ui(entree, |ui| {
+                let zone = ScrollArea::vertical().auto_shrink(false);
+                let sortie = rangees(
+                    ui,
+                    zone.vertical_scroll_offset(fin),
+                    50.0,
+                    40,
+                    |ui, visibles| {
+                        for _ in visibles {
+                            derniere = ui.allocate_space(vec2(100.0, 50.0)).1;
+                        }
+                    },
+                );
+                fin = sortie.content_size.y - sortie.inner_rect.height();
+            });
+            sortie.textures_delta.clear();
+        }
+        let lecteur = ecran.bottom() - style.hauteur();
+        assert!(derniere.bottom() <= lecteur, "{derniere:?} / {lecteur}");
+        assert!(
+            derniere.bottom() > lecteur - 40.0,
+            "{derniere:?} / {lecteur}"
+        );
+    }
 
     #[test]
     fn la_place_de_la_barre() {

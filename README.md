@@ -24,6 +24,7 @@
 - **La recherche** retient tes derniers mots et les titres que tu as lancés depuis elle.
 - **La double sortie** : la même musique dans ton casque et sur une enceinte.
 - **Un spectre animé** qui suit vraiment le son.
+- **Le verre liquide** : lecteur, menus et boutons laissent voir ce qui passe dessous.
 - **Ton style** : couleur, fond, police, cinq barres de lecture, forme du spectre, colonnes à réduire.
 - **La barre des tâches** : précédent, pause et suivant sous la miniature d'Ondine.
 - **Les économies** : Ondine arrête de dessiner quand on ne la voit pas, et un mode ultra léger existe.
