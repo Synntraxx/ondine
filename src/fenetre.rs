@@ -195,7 +195,7 @@ pub fn squelette(ui: &egui::Ui, zone: Rect, arrondi: u8) {
         Color32::from_white_alpha(force as u8)
     };
     ui.painter()
-        .rect_filled(zone, CornerRadius::same(arrondi), couleur);
+        .rect_filled(zone, CornerRadius::same(theme::coin(arrondi)), couleur);
     ui.ctx().request_repaint_after(IMAGE);
 }
 

@@ -27,7 +27,7 @@ enum Preparation {
 
 const VARIABLES: [&str; 14] = [
     "image", "taille", "utile", "echelle", "rayon", "marge", "flou", "loupe", "teinte", "eclat",
-    "ombre", "centre", "demi", "aero",
+    "ombre", "centre", "demi", "style",
 ];
 
 static OUTILS: Mutex<Preparation> = Mutex::new(Preparation::AFaire);
@@ -55,7 +55,7 @@ uniform float loupe;   // de combien le bord tire l'image vers lui
 uniform vec4 teinte;
 uniform float eclat;
 uniform float ombre;
-uniform float aero;    // 1 : verre brillant de Frutiger Aero
+uniform float style;   // 0 : verre, 1 : Frutiger Aero, 2 : Minecraft, 3 : GTA VI
 
 // Distance au bord du verre : négative dedans, positive dehors.
 float bord(vec2 p) {
@@ -83,6 +83,9 @@ vec4 doux(vec2 px) {
     return somme / poids;
 }
 void main() {
+    bool aero = style > 0.5 && style < 1.5;
+    bool blocs = style > 1.5 && style < 2.5;
+    bool vice = style > 2.5;
     vec2 px = place * taille;
     vec2 p = px - centre;
     float d = bord(p);
@@ -92,9 +95,27 @@ void main() {
     float o = ombre * exp(-max(bord(p + vec2(0.0, marge * 0.3)), 0.0) / (marge * 0.4));
     o *= 1.0 - smoothstep(marge * 0.4, marge * 0.95, d);
     // Sur un décor clair, une ombre noire ferait sale : elle est bleue.
-    vec3 nuit = aero > 0.5 ? vec3(0.03, 0.25, 0.45) : vec3(0.0);
+    vec3 nuit = aero ? vec3(0.03, 0.25, 0.45) : vice ? vec3(0.30, 0.02, 0.24) : vec3(0.0);
     vec4 dehors = vec4(mix(net.rgb, nuit, o), net.a + (1.0 - net.a) * o);
     if (d > 1.0) { couleur = dehors; return; }
+
+    if (blocs) {
+        // Ce qu'il y a derrière devient de gros carrés, sous un bloc en relief.
+        float carre = 9.0 * echelle;
+        vec4 c = flou > 0.0
+            ? lire((floor(p / carre) + 0.5) * carre + centre, 3.0) : lire(px, 0.0);
+        c = vec4(c.rgb * (1.0 - teinte.a) + teinte.rgb * teinte.a, c.a + (1.0 - c.a) * teinte.a);
+        vec2 b = demi - abs(p);
+        float e = 1.5 * echelle;
+        float tour = min(b.x, b.y);
+        if (tour < e) c = vec4(0.0, 0.0, 0.0, 1.0);
+        else if (tour < e * 2.8) {
+            bool lumiere = b.x < b.y ? p.x < 0.0 : p.y > 0.0;
+            c.rgb = lumiere ? mix(c.rgb, vec3(1.0), 0.42) : c.rgb * 0.5;
+        }
+        couleur = clamp(mix(dehors, c, 1.0 - smoothstep(-0.5, 0.5, d)), 0.0, 1.0);
+        return;
+    }
 
     vec2 n = vec2(bord(p + vec2(1.0, 0.0)) - bord(p - vec2(1.0, 0.0)),
                   bord(p + vec2(0.0, 1.0)) - bord(p - vec2(0.0, 1.0)));
@@ -113,7 +134,7 @@ void main() {
     c.rgb = mix(vec3(gris), c.rgb, 1.25);
     c = vec4(c.rgb * (1.0 - teinte.a) + teinte.rgb * teinte.a, c.a + (1.0 - c.a) * teinte.a);
 
-    if (aero > 0.5) {
+    if (aero) {
         // Un reflet en haut, coupé net sur les petites plaques et fondu sur les grandes.
         bool petite = demi.y < 62.0 * echelle;
         float h = (demi.y - p.y) / (petite ? demi.y * 0.96 : 64.0 * echelle);
@@ -136,6 +157,12 @@ void main() {
     float lueur = t * t * t * (0.05 + 0.14 * max(face, 0.0) + 0.10 * max(-face, 0.0));
     float blanc = clamp((trait_ + lueur + 0.03 * place.y) * eclat, 0.0, 1.0);
     c = vec4(c.rgb * (1.0 - blanc) + blanc, c.a + (1.0 - c.a) * blanc);
+    if (vice) {
+        // Le tour passe du rose à l'orange, comme le ciel.
+        float avance = clamp((p.x - p.y) / (demi.x + demi.y) * 0.5 + 0.5, 0.0, 1.0);
+        vec3 neon = mix(vec3(1.0, 0.24, 0.60), vec3(1.0, 0.65, 0.29), avance);
+        c.rgb = mix(c.rgb, neon, clamp(lisere * 0.9 + t * t * t * 0.18, 0.0, 1.0));
+    }
 
     couleur = clamp(mix(dehors, c, 1.0 - smoothstep(-0.7, 0.7, d)), 0.0, 1.0);
 }";
@@ -184,10 +211,11 @@ impl Verre {
             rayon,
             flou: 3.2,
             loupe: 30.0,
-            teinte: if theme::aero() {
-                Color32::from_white_alpha(150)
-            } else {
-                Color32::from_black_alpha(82)
+            teinte: match theme::actuel() {
+                Theme::Verre => Color32::from_black_alpha(82),
+                Theme::Aero => Color32::from_white_alpha(150),
+                Theme::Minecraft => Color32::from_rgba_unmultiplied(58, 56, 60, 200),
+                Theme::Gta => Color32::from_rgba_unmultiplied(34, 8, 50, 165),
             },
             eclat: 1.0,
             ombre: if theme::aero() { 0.26 } else { 0.42 },
@@ -199,7 +227,7 @@ impl Verre {
     /// Menus : plus sombre, car ils passent devant n'importe quoi.
     pub fn menu() -> Self {
         let r = reglages::actuels();
-        let force = if theme::aero() { 0.84 } else { 0.62 };
+        let force = if theme::decore() { 0.84 } else { 0.62 };
         let verre = Self {
             teinte: theme::menu()
                 .lerp_to_gamma(accent(), 0.10)
@@ -239,7 +267,11 @@ pub fn poser(dessin: &egui::Painter, zone: Rect, verre: Verre) {
         return;
     }
     let moitie = zone.width().min(zone.height()) / 2.0;
-    let rayon = verre.rayon.min(moitie);
+    let rayon = if theme::carre() {
+        0.0
+    } else {
+        verre.rayon.min(moitie)
+    };
     if !possible() {
         dessin.rect_filled(zone, rayon, verre.secours);
         if verre.flou > 0.0 {
@@ -378,7 +410,7 @@ fn dessiner(
             .to_srgba_unmultiplied()
             .map(|c| f32::from(c) / 255.0);
         gl.uniform_4_f32(v[8].as_ref(), r, g, b, a);
-        gl.uniform_1_f32(v[13].as_ref(), f32::from(u8::from(theme::aero())));
+        gl.uniform_1_f32(v[13].as_ref(), theme::actuel() as u8 as f32);
         // On remplace les pixels au lieu de les mélanger : la transparence est déjà comprise.
         gl.disable(glow::BLEND);
         gl.draw_arrays(glow::TRIANGLES, 0, 3);

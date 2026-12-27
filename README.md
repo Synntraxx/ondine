@@ -31,7 +31,7 @@
 - **Les raccourcis clavier** : ils marchent depuis n'importe quelle application.
 - **Un spectre animé** qui suit vraiment le son.
 - **Le verre liquide** : lecteur, menus et boutons laissent voir ce qui passe dessous.
-- **Frutiger Aero** : un deuxième style, clair et brillant, avec trois décors et des bulles.
+- **Quatre styles** : le verre liquide, Frutiger Aero, Minecraft et GTA VI, avec trois décors animés pour chacun des trois derniers.
 - **Ton style** : couleur, fond, police, cinq barres de lecture, forme du spectre, colonnes à réduire.
 - **La barre des tâches** : précédent, pause et suivant sous la miniature d'Ondine.
 - **Les économies** : Ondine arrête de dessiner quand on ne la voit pas, et un mode ultra léger existe.
@@ -47,6 +47,16 @@
 **Style Frutiger Aero** (Réglages > Apparence)
 
 <img src="captures/aero.png" width="850" alt="Accueil d'Ondine en style Frutiger Aero : ciel, herbe, bulles et panneaux brillants">
+
+**Style Minecraft** : plaine, grotte ou Nether
+
+<img src="captures/minecraft.png" width="850" alt="Accueil d'Ondine en style Minecraft : paysage en blocs, boutons de pierre et lettres en pixels">
+
+**Style GTA VI** : coucher de soleil, nuit de néons ou plage
+
+<img src="captures/gta.png" width="850" alt="Accueil d'Ondine en style GTA VI : coucher de soleil, palmiers et bords roses et orange">
+
+Ces deux styles sont des hommages faits par un fan. Leurs décors et leurs lettres sont dessinés par Ondine, sans aucune image des jeux. Ondine n'est lié ni à Mojang, ni à Microsoft, ni à Rockstar Games.
 
 **Lecteur flottant et colonnes réduites**
 

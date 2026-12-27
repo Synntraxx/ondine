@@ -1,5 +1,5 @@
-//! Le décor Frutiger Aero : un ciel, une mer ou une aurore calculés une fois, des bulles qui
-//! montent, et les panneaux de verre clair posés devant.
+//! Les décors, calculés une fois, et les panneaux posés devant. Ceux de Frutiger Aero et leurs
+//! bulles sont ici ; ceux de Minecraft et de GTA VI, dans `blocs` et `vice`.
 
 use std::cell::RefCell;
 
@@ -14,6 +14,25 @@ pub enum Decor {
     Prairie,
     Ocean,
     Aurore,
+    // Minecraft.
+    Plaine,
+    Grotte,
+    Nether,
+    // GTA VI.
+    Couchant,
+    Neons,
+    Plage,
+}
+
+impl Decor {
+    /// Le style auquel il appartient.
+    pub fn theme(self) -> Theme {
+        match self {
+            Self::Prairie | Self::Ocean | Self::Aurore => Theme::Aero,
+            Self::Plaine | Self::Grotte | Self::Nether => Theme::Minecraft,
+            Self::Couchant | Self::Neons | Self::Plage => Theme::Gta,
+        }
+    }
 }
 
 const GRANDE: [usize; 2] = [1440, 900];
@@ -44,24 +63,43 @@ pub fn oublier() {
 
 fn charger(ctx: &egui::Context, decor: Decor, taille: [usize; 2]) -> TextureHandle {
     let nom = format!("décor {decor:?} {}", taille[0]);
+    if decor.theme() == Theme::Minecraft {
+        let petite = taille == PETITE;
+        // En grand, chaque carré reste net.
+        let options = if petite {
+            TextureOptions::LINEAR
+        } else {
+            TextureOptions::NEAREST
+        };
+        return ctx.load_texture(nom, blocs::scene(decor, petite), options);
+    }
     ctx.load_texture(nom, scene(decor, taille), TextureOptions::LINEAR)
 }
 
-/// Le décor sur toute la fenêtre, et ses bulles. `temps` : en secondes, arrêté avec la musique.
+/// Le décor sur toute la fenêtre, et ce qui y bouge. `temps` : en secondes, arrêté avec la musique.
 pub fn dessiner(dessin: &egui::Painter, zone: Rect, decor: Decor, temps: f32) {
     let ctx = dessin.ctx().clone();
-    let (scene, bulle) = IMAGES.with_borrow_mut(|i| {
+    let scene = IMAGES.with_borrow_mut(|i| {
         if i.scene.as_ref().is_none_or(|(d, _)| *d != decor) {
             i.scene = Some((decor, charger(&ctx, decor, GRANDE)));
         }
+        i.scene.as_ref().map(|(_, t)| t.id())
+    });
+    let uv = cadrage(zone);
+    if let Some(scene) = scene {
+        dessin.image(scene, zone, uv, Color32::WHITE);
+    }
+    match decor.theme() {
+        Theme::Minecraft => return blocs::animer(dessin, zone, uv, decor, temps),
+        Theme::Gta => return vice::animer(dessin, zone, uv, decor, temps),
+        Theme::Verre | Theme::Aero => {}
+    }
+    let bulle = IMAGES.with_borrow_mut(|i| {
         let bulle = i.bulle.get_or_insert_with(|| {
             ctx.load_texture("bulle", image_bulle(160), TextureOptions::LINEAR)
         });
-        (i.scene.as_ref().map(|(_, t)| t.id()), bulle.id())
+        bulle.id()
     });
-    if let Some(scene) = scene {
-        dessin.image(scene, zone, cadrage(zone), Color32::WHITE);
-    }
     let entiere = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
     for i in 0..13_u32 {
         let h = |n: u32| hasard(i * 7 + n, 91);
@@ -90,7 +128,7 @@ pub fn apercu(ui: &egui::Ui, zone: Rect, decor: Decor) {
     });
     Image::from_texture((texture, zone.size()))
         .uv(cadrage(zone))
-        .corner_radius(CornerRadius::same(10))
+        .corner_radius(CornerRadius::same(theme::coin(10)))
         .paint_at(ui, zone);
 }
 
@@ -104,9 +142,9 @@ fn cadrage(zone: Rect) -> Rect {
 
 // --- Les panneaux ---
 
-/// Une plaque de verre clair.
+/// Une grande plaque : claire en Frutiger Aero, sombre dans les autres décors.
 pub fn panneau(dessin: &egui::Painter, zone: Rect) {
-    vitre::poser(dessin, zone, RAYON, Color32::from_white_alpha(178), 1.0);
+    vitre::poser(dessin, zone, RAYON, theme::panneau(), 1.0);
 }
 
 /// Une plaque par colonne, et une pour la barre du haut.
@@ -195,9 +233,9 @@ pub fn degrade(zone: Rect, rayon: f32, etapes: &[(f32, f32)]) -> Shape {
 
 // --- Le calcul des images ---
 
-type Rvb = [f32; 3];
+pub type Rvb = [f32; 3];
 
-fn hasard(x: u32, y: u32) -> f32 {
+pub fn hasard(x: u32, y: u32) -> f32 {
     let mut n = x
         .wrapping_mul(0x9E37_79B1)
         .wrapping_add(y.wrapping_mul(0x85EB_CA77));
@@ -206,12 +244,12 @@ fn hasard(x: u32, y: u32) -> f32 {
     (n ^ (n >> 15)) as f32 / u32::MAX as f32
 }
 
-fn doux(debut: f32, fin: f32, x: f32) -> f32 {
+pub fn doux(debut: f32, fin: f32, x: f32) -> f32 {
     let t = ((x - debut) / (fin - debut)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
-fn melange(a: Rvb, b: Rvb, part: f32) -> Rvb {
+pub fn melange(a: Rvb, b: Rvb, part: f32) -> Rvb {
     std::array::from_fn(|i| a[i] + (b[i] - a[i]) * part)
 }
 
@@ -220,7 +258,7 @@ fn eclairer(a: Rvb, part: f32) -> Rvb {
 }
 
 /// Un bruit lisse, entre 0 et 1.
-fn bruit(x: f32, y: f32) -> f32 {
+pub fn bruit(x: f32, y: f32) -> f32 {
     let (cx, cy) = (x.floor(), y.floor());
     let (tx, ty) = (doux(0.0, 1.0, x - cx), doux(0.0, 1.0, y - cy));
     let h = |i: i32, j: i32| hasard((cx as i32 + i) as u32, (cy as i32 + j) as u32);
@@ -229,7 +267,7 @@ fn bruit(x: f32, y: f32) -> f32 {
     haut + (bas - haut) * ty
 }
 
-fn nuage(x: f32, y: f32) -> f32 {
+pub fn nuage(x: f32, y: f32) -> f32 {
     let mut somme = 0.0;
     let mut force = 0.5;
     let (mut x, mut y) = (x, y);
@@ -242,7 +280,7 @@ fn nuage(x: f32, y: f32) -> f32 {
 }
 
 /// Un dégradé qui passe par ces couleurs, à ces hauteurs.
-fn etages(t: f32, couleurs: &[(f32, Rvb)]) -> Rvb {
+pub fn etages(t: f32, couleurs: &[(f32, Rvb)]) -> Rvb {
     for deux in couleurs.windows(2) {
         let ((t0, a), (t1, b)) = (deux[0], deux[1]);
         if t < t1 {
@@ -267,6 +305,7 @@ fn couleur(decor: Decor, u: f32, v: f32) -> Rvb {
         Decor::Prairie => prairie(u, v),
         Decor::Ocean => ocean(u, v),
         Decor::Aurore => aurore(u, v),
+        _ => vice::couleur(decor, u, v),
     }
 }
 
@@ -353,7 +392,8 @@ fn aurore(u: f32, v: f32) -> Rvb {
 /// Le décor entier, calculé sur plusieurs fils : une image par fil et par tranche.
 fn scene(decor: Decor, [l, h]: [usize; 2]) -> ColorImage {
     // Des ronds de lumière flous, comme sur une photo.
-    let ronds: Vec<[f32; 4]> = (0..11)
+    let nombre = if decor.theme() == Theme::Aero { 11 } else { 0 };
+    let ronds: Vec<[f32; 4]> = (0..nombre)
         .map(|i| {
             let n = |j: u32| hasard(i * 5 + j, 40 + decor as u32);
             [
@@ -464,5 +504,28 @@ mod tests {
         }
         assert_ne!(images[0].pixels(), images[1].pixels());
         assert_ne!(images[1].pixels(), images[2].pixels());
+    }
+
+    #[test]
+    fn les_autres_decors_se_dessinent() {
+        let mut vus: Vec<ColorImage> = Vec::new();
+        for decor in [Decor::Plaine, Decor::Grotte, Decor::Nether] {
+            assert_eq!(decor.theme(), Theme::Minecraft);
+            let grande = blocs::scene(decor, false);
+            // Les mêmes proportions que les autres : le cadrage est commun.
+            assert_eq!(
+                grande.resolution()[0] * GRANDE[1],
+                grande.resolution()[1] * GRANDE[0]
+            );
+            vus.push(blocs::scene(decor, true));
+        }
+        for decor in [Decor::Couchant, Decor::Neons, Decor::Plage] {
+            assert_eq!(decor.theme(), Theme::Gta);
+            vus.push(scene(decor, [48, 30]));
+        }
+        for (i, a) in vus.iter().enumerate() {
+            assert!(a.pixels().iter().any(|p| *p != a.pixels()[0]));
+            assert!(vus[i + 1..].iter().all(|b| a.pixels() != b.pixels()));
+        }
     }
 }

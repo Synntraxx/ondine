@@ -34,7 +34,7 @@ impl Ondine {
     ) {
         let zone = ui.max_rect();
         let marge = (zone.width() * 0.05).max(40.0);
-        if theme::aero() {
+        if theme::decore() {
             aero::panneau(ui.painter(), zone.shrink(18.0));
         }
         let bas = Rect::from_min_max(

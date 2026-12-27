@@ -6,6 +6,7 @@
 mod aero;
 mod airplay;
 mod barre_taches;
+mod blocs;
 mod compte;
 mod defilement;
 mod egaliseur;
@@ -25,6 +26,7 @@ mod nouveautes;
 mod ondes;
 mod pages;
 mod paroles;
+mod pixels;
 mod plein_ecran;
 mod raccourcis;
 mod reglages;
@@ -34,6 +36,7 @@ mod spectre;
 mod stockage;
 mod theme;
 mod verre;
+mod vice;
 mod visibilite;
 mod vitre;
 mod vol;
@@ -45,6 +48,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use compte::{Collection, Compte, Connexion, Donnees, Objet, Source};
+use theme::Theme;
+
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId,
     Frame, Image, Label, Layout, Margin, Pos2, Rect, RichText, ScrollArea, Sense, Shape, Slider,
@@ -1253,13 +1258,17 @@ impl eframe::App for Ondine {
         let reglages = reglages::actuels();
         let [largeur_gauche, largeur_droite] = reglages::colonnes(ecran.width());
         let [gauche_reduite, droite_reduite] = reglages.reduites;
-        let aero = theme::aero();
-        if aero {
+        let decore = theme::decore();
+        if decore {
             let largeurs = [largeur_gauche, largeur_droite];
             aero::colonnes(ui.painter(), ecran, largeurs, bas_traits);
         }
-        // En Frutiger Aero, l'espace entre les panneaux suffit à séparer les colonnes.
-        let trait_colonne = if aero { Color32::TRANSPARENT } else { filet() };
+        // Avec un décor, l'espace entre les panneaux suffit à séparer les colonnes.
+        let trait_colonne = if decore {
+            Color32::TRANSPARENT
+        } else {
+            filet()
+        };
         let menu = egui::Panel::left("bibliotheque")
             .resizable(false)
             .show_separator_line(false)
@@ -2022,6 +2031,7 @@ fn peindre_pochette(ui: &egui::Ui, url: Option<&str>, zone: Rect, arrondi: u8) {
 fn dessiner_pochette(ui: &egui::Ui, url: Option<&str>, zone: Rect, arrondi: u8, cote_image: f32) {
     // Disque dessiné, visible sans pochette ou pendant son chargement.
     let dessin = ui.painter();
+    let arrondi = theme::coin(arrondi);
     let (centre, cote) = (zone.center(), zone.width());
     dessin.rect_filled(zone, CornerRadius::same(arrondi), theme::survol());
     dessin.circle_filled(centre, cote * 0.34, theme::rail());
@@ -2136,9 +2146,17 @@ fn bouton_reponse(
     };
     if let Some(fond) = fond {
         let rayon = taille / 2.0 + if actif { 1.0 } else { 0.0 };
-        if taille >= 44.0 && theme::aero() && ui.is_enabled() {
-            aero::orbe(ui.painter(), zone.center(), rayon, actif);
+        if taille >= 44.0 && theme::decore() && ui.is_enabled() {
+            let (dessin, centre) = (ui.painter(), zone.center());
             couleur = Color32::WHITE;
+            match theme::actuel() {
+                Theme::Minecraft => {
+                    blocs::bouton(dessin, centre, rayon, actif);
+                    couleur = reglages::sur_accent();
+                }
+                Theme::Gta => vice::bouton(dessin, centre, rayon, actif),
+                Theme::Aero | Theme::Verre => aero::orbe(dessin, centre, rayon, actif),
+            }
         } else if taille >= 44.0 && flou::possible() {
             // Le grand bouton lecture : une vraie goutte, qui déforme le spectre derrière elle.
             let teinte = if actif { fond + theme::survol() } else { fond };
@@ -2626,12 +2644,16 @@ fn minutes(ms: u64) -> String {
 
 /// Charge la police choisie, fournie avec Windows ; Segoe UI complète les signes manquants.
 fn charger_polices(ctx: &egui::Context) {
-    let choisie = reglages::actuels().police.clone();
+    let options = reglages::actuels();
     let defaut = reglages::POLICES[0];
-    let police = reglages::POLICES
+    let mut police = reglages::POLICES
         .into_iter()
-        .find(|p| p.0 == choisie)
+        .find(|p| p.0 == options.police)
         .unwrap_or(defaut);
+    // En GTA VI, des titres bien épais, sauf si une autre police est choisie.
+    if options.theme == Theme::Gta && police == defaut {
+        police.2 = "seguibl.ttf";
+    }
     let mut polices = FontDefinitions::default();
     let secours = polices.families[&FontFamily::Proportional].clone();
     let famille_titre = FontFamily::Name("titre".into());
@@ -2664,6 +2686,18 @@ fn charger_polices(ctx: &egui::Context) {
             famille.insert(1.min(famille.len()), SIGNES.into());
         }
     }
+    // Devant les autres : elles servent encore pour les alphabets qu'elle n'a pas.
+    if options.theme == Theme::Minecraft && options.pixels {
+        for (nom, gras, famille) in [
+            ("pixels", false, FontFamily::Proportional),
+            ("pixels gras", true, famille_titre),
+        ] {
+            let donnees = Arc::new(FontData::from_owned(pixels::police(gras)));
+            polices.font_data.insert(nom.into(), donnees);
+            let famille = polices.families.entry(famille).or_default();
+            famille.insert(0, nom.into());
+        }
+    }
     ctx.set_fonts(polices);
 }
 
@@ -2686,7 +2720,7 @@ fn appliquer_style(ctx: &egui::Context) {
         // Les menus restent opaques, pour bien se lire.
         v.window_fill = theme::menu();
         v.window_stroke = Stroke::new(1.0, filet());
-        v.menu_corner_radius = CornerRadius::same(ARRONDI_MENU as u8);
+        v.menu_corner_radius = CornerRadius::same(theme::coin(ARRONDI_MENU as u8));
         v.slider_trailing_fill = true;
         v.handle_shape = egui::style::HandleShape::Circle;
         v.selection.bg_fill = accent();

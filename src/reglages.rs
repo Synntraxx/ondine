@@ -235,8 +235,12 @@ impl Doses {
 #[serde(default)]
 pub struct Reglages {
     pub theme: Theme,
-    /// Le paysage derrière Ondine, en Frutiger Aero.
+    /// Le paysage derrière Ondine, en Frutiger Aero. Chaque style garde le sien.
     pub decor: Decor,
+    pub decor_minecraft: Decor,
+    pub decor_gta: Decor,
+    /// En Minecraft : des lettres en petits carrés, à la place de la police choisie.
+    pub pixels: bool,
     pub couleur: [u8; 3],
     /// La progression, le volume et le spectre prennent la couleur de la pochette.
     pub couleur_pochette: bool,
@@ -318,6 +322,9 @@ impl Default for Reglages {
         Self {
             theme: Theme::default(),
             decor: Decor::default(),
+            decor_minecraft: Decor::Plaine,
+            decor_gta: Decor::Couchant,
+            pixels: true,
             couleur: COULEURS[0].1,
             couleur_pochette: true,
             boutons_pochette: true,
@@ -362,6 +369,17 @@ impl Default for Reglages {
             sortie2_nom: String::new(),
             sortie2_volume: 100.0,
             sortie2_retard: 0.0,
+        }
+    }
+}
+
+impl Reglages {
+    /// Le décor du style choisi.
+    pub fn paysage(&self) -> Decor {
+        match self.theme {
+            Theme::Minecraft => self.decor_minecraft,
+            Theme::Gta => self.decor_gta,
+            Theme::Verre | Theme::Aero => self.decor,
         }
     }
 }
@@ -657,7 +675,7 @@ pub fn page(ui: &mut egui::Ui, etat: &Etat, recherches: &[String], actions: &mut
         raccourcis::suspendre(false);
     }
     if r != *avant {
-        let police = r.police != avant.police;
+        let police = r.police != avant.police || r.pixels != avant.pixels || r.theme != avant.theme;
         let style =
             r.couleur != avant.couleur || r.bordures != avant.bordures || r.theme != avant.theme;
         let touches = r.raccourcis != avant.raccourcis;
@@ -690,11 +708,13 @@ fn apparence(ui: &mut egui::Ui, r: &mut Reglages) {
             &[
                 (Theme::Verre, "Verre liquide"),
                 (Theme::Aero, "Frutiger Aero"),
+                (Theme::Minecraft, "Minecraft"),
+                (Theme::Gta, "GTA VI"),
             ],
             apercu_theme,
         );
     });
-    let aero = r.theme == Theme::Aero;
+    let decore = r.theme != Theme::Verre;
     bloc(ui, "Couleur", |ui| {
         couleurs(ui, r);
         option(
@@ -711,17 +731,35 @@ fn apparence(ui: &mut egui::Ui, r: &mut Reglages) {
         );
     });
     bloc(ui, "Fond", |ui| {
-        if aero {
-            tuiles(
-                ui,
-                &mut r.decor,
-                &[
+        let (decor, possibles) = match r.theme {
+            Theme::Verre => (None, [(Decor::Prairie, ""); 3]),
+            Theme::Aero => (
+                Some(&mut r.decor),
+                [
                     (Decor::Prairie, "Prairie"),
                     (Decor::Ocean, "Océan"),
                     (Decor::Aurore, "Aurore"),
                 ],
-                aero::apercu,
-            );
+            ),
+            Theme::Minecraft => (
+                Some(&mut r.decor_minecraft),
+                [
+                    (Decor::Plaine, "Plaine"),
+                    (Decor::Grotte, "Grotte"),
+                    (Decor::Nether, "Nether"),
+                ],
+            ),
+            Theme::Gta => (
+                Some(&mut r.decor_gta),
+                [
+                    (Decor::Couchant, "Coucher de soleil"),
+                    (Decor::Neons, "Nuit de néons"),
+                    (Decor::Plage, "Plage"),
+                ],
+            ),
+        };
+        if let Some(decor) = decor {
+            tuiles(ui, decor, &possibles, aero::apercu);
             return;
         }
         tuiles(
@@ -744,7 +782,7 @@ fn apparence(ui: &mut egui::Ui, r: &mut Reglages) {
             &mut r.transparence,
         );
     });
-    bloc(ui, if aero { "Verre" } else { "Verre liquide" }, |ui| {
+    bloc(ui, if decore { "Verre" } else { "Verre liquide" }, |ui| {
         if r.leger {
             aide(ui, "Pas de verre en mode ultra léger.");
         }
@@ -783,6 +821,17 @@ fn apparence(ui: &mut egui::Ui, r: &mut Reglages) {
         }
     });
     bloc(ui, "Police", |ui| {
+        if r.theme == Theme::Minecraft {
+            option(
+                ui,
+                "Lettres en pixels",
+                "Sans ça, Ondine reprend la police choisie ici.",
+                &mut r.pixels,
+            );
+            if r.pixels {
+                return;
+            }
+        }
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
             for (nom, ..) in POLICES {
@@ -796,8 +845,8 @@ fn apparence(ui: &mut egui::Ui, r: &mut Reglages) {
         option(
             ui,
             "Animations",
-            if aero {
-                "Les bulles montent, et la pochette vole vers la playlist quand tu l'ajoutes."
+            if decore {
+                "Le décor bouge, et la pochette vole vers la playlist quand tu l'ajoutes."
             } else {
                 "La pochette vole vers les titres aimés ou la playlist quand tu l'ajoutes."
             },
@@ -1187,7 +1236,8 @@ fn onglet(ui: &mut egui::Ui, largeur: f32, icone: Icone, nom: &str, choisi: bool
     let rayon = zone.height() / 2.0;
     vitre::poser(ui.painter(), zone, rayon, fond, 1.0);
     if !choisi && (reponse.hovered() || reponse.has_focus()) {
-        ui.painter().rect_filled(zone, rayon, theme::survol());
+        ui.painter()
+            .add(vitre::forme(zone, rayon, theme::survol(), 0.0));
     }
     // L'icône et le nom, centrés ensemble.
     let milieu = zone.center().y;
@@ -1234,7 +1284,8 @@ fn tuiles<T: Copy + PartialEq>(
                 egui::WidgetInfo::selected(egui::Role::RadioButton, true, choisi, *nom)
             });
             let image = zone.with_max_y(zone.top() + 86.0);
-            ui.painter().rect_filled(image, 10, theme::apercu());
+            let arrondi = theme::coin(10);
+            ui.painter().rect_filled(image, arrondi, theme::apercu());
             apercu(ui, image, *possible);
             let tour = if choisi {
                 Stroke::new(2.0, accent())
@@ -1244,7 +1295,7 @@ fn tuiles<T: Copy + PartialEq>(
                 Stroke::new(1.0, theme::rail())
             };
             ui.painter()
-                .rect_stroke(image, 10, tour, egui::StrokeKind::Inside);
+                .rect_stroke(image, arrondi, tour, egui::StrokeKind::Inside);
             let couleur = if choisi {
                 theme::texte()
             } else {
@@ -1331,6 +1382,23 @@ fn apercu_theme(ui: &egui::Ui, zone: Rect, theme: Theme) {
         }
         dessin.circle_filled(bille, 6.0, Color32::from_rgb(18, 116, 190));
         dessin.circle_filled(bille - vec2(0.0, 2.0), 3.6, Color32::from_white_alpha(120));
+        return;
+    }
+    if theme == Theme::Minecraft {
+        aero::apercu(ui, zone, Decor::Plaine);
+        for place in places {
+            dessin.add(blocs::plaque(place, theme.panneau(), 1.0));
+        }
+        let bouton = Rect::from_center_size(bille, Vec2::splat(12.0));
+        dessin.add(blocs::plaque(bouton, Color32::from_rgb(96, 168, 58), 1.0));
+        return;
+    }
+    if theme == Theme::Gta {
+        aero::apercu(ui, zone, Decor::Couchant);
+        for place in places {
+            dessin.add(vice::plaque(place, 5.0, theme.panneau(), 1.0));
+        }
+        vice::bouton(dessin, bille, 5.0, false);
         return;
     }
     let [a, b, c, d] = [(92, 52, 78), (44, 62, 104), (22, 26, 40), (38, 74, 66)]
@@ -1658,17 +1726,17 @@ fn ligne_appareil(ui: &mut egui::Ui, nom: &str, choisi: bool, favori: bool) -> (
     reponse.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, choisi, nom));
     if choisi || reponse.contains_pointer() || reponse.has_focus() {
         ui.painter()
-            .rect_filled(zone, ARRONDI_BOUTON, theme::survol());
+            .rect_filled(zone, theme::coin(ARRONDI_BOUTON), theme::survol());
     }
     let milieu = pos2(zone.left() + 20.0, zone.center().y);
     let case = Rect::from_center_size(milieu, Vec2::splat(17.0));
     if choisi {
-        ui.painter().rect_filled(case, 5, accent());
+        ui.painter().rect_filled(case, theme::coin(5), accent());
         dessiner_icone(ui, Icone::Coche(true), milieu, 5.0, sur_accent());
     } else {
         let tour = Stroke::new(1.7, theme::discret());
         ui.painter()
-            .rect_stroke(case, 5, tour, egui::StrokeKind::Inside);
+            .rect_stroke(case, theme::coin(5), tour, egui::StrokeKind::Inside);
     }
     let place = Rect::from_center_size(
         pos2(zone.right() - 20.0, zone.center().y),
@@ -1729,10 +1797,10 @@ fn lignes_recherches(ui: &mut egui::Ui, recherches: &[String], actions: &mut Act
         let reponse = reponse.on_hover_cursor(egui::CursorIcon::PointingHand);
         reponse.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, texte));
         ui.painter()
-            .rect_filled(zone, ARRONDI_BOUTON, theme::survol());
+            .rect_filled(zone, theme::coin(ARRONDI_BOUTON), theme::survol());
         if reponse.contains_pointer() || reponse.has_focus() {
             ui.painter()
-                .rect_filled(zone, ARRONDI_BOUTON, theme::survol());
+                .rect_filled(zone, theme::coin(ARRONDI_BOUTON), theme::survol());
         }
         let loupe = pos2(zone.left() + 18.0, zone.center().y);
         dessiner_icone(ui, Icone::Loupe, loupe, 6.0, theme::discret());
@@ -1832,7 +1900,7 @@ fn ordre(
         let taille = vec2(ui.available_width().min(360.0), 38.0);
         let (zone, _) = ui.allocate_exact_size(taille, Sense::hover());
         ui.painter()
-            .rect_filled(zone, ARRONDI_BOUTON, theme::survol());
+            .rect_filled(zone, theme::coin(ARRONDI_BOUTON), theme::survol());
         let cache = caches.contains(cle);
         let couleur = if cache { theme::rail() } else { theme::texte() };
         let place = pos2(zone.left() + 14.0, zone.center().y);

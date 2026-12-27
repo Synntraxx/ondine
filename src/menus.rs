@@ -16,6 +16,11 @@ enum Devant<'a> {
 
 const HAUTEUR_ENTREE: f32 = 34.0;
 
+/// Les lettres en pixels prennent plus de place.
+fn large(largeur: f32) -> f32 {
+    largeur + if theme::carre() { 24.0 } else { 0.0 }
+}
+
 /// Une entrée de menu. Le menu se ferme après le clic.
 pub fn entree(ui: &mut egui::Ui, icone: Icone, texte: &str) -> bool {
     let clic = rangee_menu(ui, Devant::Icone(icone), texte, false).clicked();
@@ -38,7 +43,7 @@ fn rangee_menu(ui: &mut egui::Ui, devant: Devant, texte: &str, sous_menu: bool) 
         });
     if ouverte || reponse.hovered() || reponse.has_focus() {
         ui.painter()
-            .rect_filled(zone, CornerRadius::same(11), theme::survol());
+            .rect_filled(zone, CornerRadius::same(theme::coin(11)), theme::survol());
     }
     let centre = pos2(zone.left() + 20.0, zone.center().y);
     match devant {
@@ -127,7 +132,7 @@ fn contenu_morceau(
     actions: &mut Actions,
 ) {
     flou::sous_menu(ui);
-    ui.set_width(236.0);
+    ui.set_width(large(236.0));
     ui.spacing_mut().item_spacing.y = 2.0;
     if entree(ui, Icone::Lecture, "Lire") {
         actions.push(Action::Jouer(morceau.uri.clone()));
@@ -186,7 +191,7 @@ fn choisir_playlist(
     actions: &mut Actions,
 ) {
     flou::sous_menu(ui);
-    ui.set_width(250.0);
+    ui.set_width(large(250.0));
     ui.spacing_mut().item_spacing.y = 2.0;
     if !donnees.peut_modifier {
         ui.label("Spotify doit t'autoriser une fois à modifier tes playlists.");
@@ -237,7 +242,7 @@ pub fn collection(
     let menu = egui::Popup::context_menu(reponse).style(flou::style_menu);
     menu.show(|ui| {
         flou::sous_menu(ui);
-        ui.set_width(220.0);
+        ui.set_width(large(220.0));
         ui.spacing_mut().item_spacing.y = 2.0;
         let page = page(collection.clone());
         if entree(ui, Icone::Lecture, "Lire") {

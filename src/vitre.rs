@@ -22,13 +22,19 @@ pub fn rond(dessin: &egui::Painter, centre: Pos2, rayon: f32, fond: Color32, ecl
 }
 
 pub fn forme(zone: Rect, rayon: f32, fond: Color32, eclat: f32) -> Shape {
-    let rayon = rayon.min(zone.width() / 2.0).min(zone.height() / 2.0);
+    let mut rayon = rayon.min(zone.width() / 2.0).min(zone.height() / 2.0);
+    if theme::carre() {
+        rayon = 0.0;
+    }
     let base = Shape::rect_filled(zone, rayon, fond);
     if reglages::leger() || eclat <= 0.0 || zone.width() < 4.0 || zone.height() < 4.0 {
         return base;
     }
-    if theme::aero() {
-        return brillante(zone, rayon, fond, eclat.min(1.0));
+    match theme::actuel() {
+        Theme::Verre => {}
+        Theme::Aero => return brillante(zone, rayon, fond, eclat.min(1.0)),
+        Theme::Minecraft => return blocs::plaque(zone, fond, eclat),
+        Theme::Gta => return vice::plaque(zone, rayon, fond, eclat),
     }
     let tour = contour(zone, rayon);
     // Une lueur qui part du bord et s'éteint vers le milieu.
@@ -104,7 +110,7 @@ fn brillante(zone: Rect, rayon: f32, fond: Color32, eclat: f32) -> Shape {
 }
 
 /// Le tour d'un rectangle aux coins ronds : chaque point et la direction vers l'extérieur.
-fn contour(zone: Rect, rayon: f32) -> Vec<(Pos2, Vec2)> {
+pub fn contour(zone: Rect, rayon: f32) -> Vec<(Pos2, Vec2)> {
     const PAS: usize = 8;
     let dedans = zone.shrink(rayon);
     let coins = [

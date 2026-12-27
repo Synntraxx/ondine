@@ -237,7 +237,8 @@ pub fn bibliotheque_reduite(
     let connecte = donnees.connexion == Connexion::Connecte;
     // La playlist écoutée : ses petites barres, posées sur l'image.
     let ecoute = |ui: &egui::Ui, zone: Rect| {
-        ui.painter().rect_filled(zone, 6, theme::sur_image());
+        ui.painter()
+            .rect_filled(zone, theme::coin(6), theme::sur_image());
         let barres = Rect::from_center_size(zone.center(), Vec2::splat(16.0));
         let niveaux = (!reglages.leger).then_some(niveaux);
         ondes::mini(ui, barres, niveaux, accent());
@@ -536,7 +537,8 @@ fn recherches_passees(
             Rect::from_center_size(pos2(zone.left() + 28.0, zone.center().y), Vec2::splat(40.0));
         peindre_pochette(ui, morceau.vignette.as_deref(), image, 6);
         if survolee {
-            ui.painter().rect_filled(image, 6, theme::sur_image());
+            ui.painter()
+                .rect_filled(image, theme::coin(6), theme::sur_image());
             dessiner_icone(ui, Icone::Lecture, image.center(), 6.5, theme::texte());
         }
         let texte = Rect::from_min_max(
@@ -586,7 +588,8 @@ fn ligne_popup(ui: &mut egui::Ui, hauteur: f32, nom: &str) -> (Rect, egui::Respo
     let reponse = reponse.on_hover_cursor(egui::CursorIcon::PointingHand);
     reponse.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, nom));
     if reponse.contains_pointer() || reponse.has_focus() {
-        ui.painter().rect_filled(zone, ARRONDI, theme::survol());
+        ui.painter()
+            .rect_filled(zone, theme::coin(ARRONDI), theme::survol());
     }
     (zone, reponse)
 }
@@ -943,7 +946,7 @@ fn banniere(
     let hauteur = (largeur * 0.29).clamp(230.0, 310.0);
     let photo_large = (hauteur * 1.5).min((largeur - 300.0).max(largeur * 0.42));
     let (zone, _) = ui.allocate_exact_size(vec2(largeur, hauteur), Sense::hover());
-    let arrondi = CornerRadius::same(14);
+    let arrondi = CornerRadius::same(theme::coin(14));
     ui.painter().rect_filled(zone, arrondi, theme::rail());
     if let Some(url) = fiche.image.as_deref().or(artiste.image.as_deref()) {
         if let Some((flou, _)) = images::obtenir_floue(ui.ctx(), url) {
@@ -1102,8 +1105,8 @@ fn fondre(dessin: &egui::Painter, cadre: Rect, photo: egui::TextureId) {
         bord.add_triangle(i, i + 1, i + 2);
     }
     let coins = CornerRadius {
-        ne: 14,
-        se: 14,
+        ne: theme::coin(14),
+        se: theme::coin(14),
         ..CornerRadius::ZERO
     };
     let uv = Rect::from_min_max(pos2(u_de(PART), haut), pos2(u_de(1.0), haut + visible));
@@ -1147,7 +1150,7 @@ pub fn discographie(
             let texte = RichText::new(nom).size(12.5).color(couleur);
             let bouton = egui::Button::new(texte)
                 .fill(fond)
-                .corner_radius(CornerRadius::same(13))
+                .corner_radius(CornerRadius::same(theme::coin(13)))
                 .min_size(vec2(56.0, 26.0));
             let reponse = ui.add(bouton);
             vitre::poser(ui.painter(), reponse.rect, 13.0, Color32::TRANSPARENT, 0.8);
@@ -1930,7 +1933,8 @@ fn bouton_texte_reponse(ui: &mut egui::Ui, texte: &str, principal: bool) -> egui
     let rayon = zone.height() / 2.0;
     vitre::poser(ui.painter(), zone, rayon, fond, 1.0);
     if reponse.hovered() || reponse.has_focus() {
-        ui.painter().rect_filled(zone, rayon, theme::survol());
+        ui.painter()
+            .add(vitre::forme(zone, rayon, theme::survol(), 0.0));
     }
     ecrire(ui, zone.center(), Align::Center, texte, police, couleur);
     reponse

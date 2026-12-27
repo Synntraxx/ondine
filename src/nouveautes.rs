@@ -7,7 +7,22 @@ const FICHIER: &str = "version";
 type Nouveaute = (Icone, &'static str, &'static str);
 
 /// Les versions, la plus récente en premier. À compléter à chaque publication.
-const VERSIONS: [(&str, &[Nouveaute]); 5] = [
+const VERSIONS: [(&str, &[Nouveaute]); 6] = [
+    (
+        "0.9.2",
+        &[
+            (
+                Icone::Oeil(true),
+                "Style Minecraft",
+                "Des blocs, des boutons de pierre et une police en pixels. Plaine, grotte ou Nether.",
+            ),
+            (
+                Icone::Lune,
+                "Style GTA VI",
+                "Palmiers, néons et coucher de soleil. Les deux sont dans Réglages > Apparence.",
+            ),
+        ],
+    ),
     (
         "0.9.1",
         &[
