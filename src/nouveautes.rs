@@ -7,7 +7,22 @@ const FICHIER: &str = "version";
 type Nouveaute = (Icone, &'static str, &'static str);
 
 /// Les versions, la plus récente en premier. À compléter à chaque publication.
-const VERSIONS: [(&str, &[Nouveaute]); 4] = [
+const VERSIONS: [(&str, &[Nouveaute]); 5] = [
+    (
+        "0.9.1",
+        &[
+            (
+                Icone::Oeil(true),
+                "Style Frutiger Aero",
+                "Ciel, herbe, bulles et boutons brillants, comme en 2007. À choisir dans Réglages > Apparence.",
+            ),
+            (
+                Icone::Reglages,
+                "Trois décors",
+                "Prairie, océan ou aurore. Le verre liquide reste le style de départ.",
+            ),
+        ],
+    ),
     (
         "0.9.0",
         &[
@@ -157,13 +172,13 @@ impl Nouveautes {
 fn ligne_nouveaute(ui: &mut egui::Ui, (icone, nom, detail): &Nouveaute) {
     ui.horizontal_top(|ui| {
         let (zone, _) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::hover());
-        vitre::rond(ui.painter(), zone.center(), 18.0, SURVOL, 1.0);
+        vitre::rond(ui.painter(), zone.center(), 18.0, theme::survol(), 1.0);
         dessiner_icone(ui, *icone, zone.center(), 7.5, accent());
         ui.add_space(6.0);
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             ui.label(RichText::new(*nom).font(titre(14.5)));
-            ui.label(RichText::new(*detail).size(12.5).color(DISCRET));
+            ui.label(RichText::new(*detail).size(12.5).color(theme::discret()));
         });
     });
     ui.add_space(10.0);

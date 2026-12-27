@@ -40,7 +40,14 @@ pub fn barre_titre(
     );
     gauche.spacing_mut().item_spacing.x = 10.0;
     gauche.add_enabled_ui(retour_possible, |ui| {
-        if bouton(ui, Icone::Gauche, 30.0, Some(SURVOL), TEXTE, "Retour") {
+        if bouton(
+            ui,
+            Icone::Gauche,
+            30.0,
+            Some(theme::survol()),
+            theme::texte(),
+            "Retour",
+        ) {
             actions.push(Action::Retour);
         }
     });
@@ -49,8 +56,8 @@ pub fn barre_titre(
             ui,
             Icone::Droite,
             30.0,
-            Some(SURVOL),
-            TEXTE,
+            Some(theme::survol()),
+            theme::texte(),
             "Page suivante",
         ) {
             actions.push(Action::Avancer);
@@ -64,7 +71,7 @@ pub fn barre_titre(
             actions.push(Action::Ouvrir(Page::Accueil));
         }
         let (fleche, _) = gauche.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
-        dessiner_icone(&gauche, Icone::Droite, fleche.center(), 5.0, TEXTE);
+        dessiner_icone(&gauche, Icone::Droite, fleche.center(), 5.0, theme::texte());
     }
     gauche.add(Label::new(RichText::new(page.nom()).font(titre(13.5))).truncate());
     ui.scope_builder(
@@ -73,14 +80,14 @@ pub fn barre_titre(
             .layout(Layout::right_to_left(Align::Center)),
         |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            if bouton(ui, Icone::Fermer, 30.0, None, TEXTE, "Fermer") {
+            if bouton(ui, Icone::Fermer, 30.0, None, theme::texte(), "Fermer") {
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
             let aide = if agrandie { "Restaurer" } else { "Agrandir" };
-            if bouton(ui, Icone::Agrandir, 30.0, None, TEXTE, aide) {
+            if bouton(ui, Icone::Agrandir, 30.0, None, theme::texte(), aide) {
                 ctx.send_viewport_cmd(ViewportCommand::Maximized(!agrandie));
             }
-            if bouton(ui, Icone::Reduire, 30.0, None, TEXTE, "Réduire") {
+            if bouton(ui, Icone::Reduire, 30.0, None, theme::texte(), "Réduire") {
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
             }
             ui.add_space(10.0);
@@ -101,15 +108,15 @@ pub fn barre_titre(
             ui.add_space(8.0);
             if memoire > 0 {
                 let texte = format!("RAM {} Mo", memoire / 1_048_576);
-                let reponse = ui.label(RichText::new(texte).size(12.0).color(DISCRET));
+                let reponse = ui.label(RichText::new(texte).size(12.0).color(theme::discret()));
                 flou::bulle(reponse, "Mémoire utilisée par Ondine et Soloist");
                 let (logo, _) = ui.allocate_exact_size(vec2(18.0, 16.0), Sense::hover());
-                dessiner_icone(ui, Icone::Memoire, logo.center(), 7.5, DISCRET);
+                dessiner_icone(ui, Icone::Memoire, logo.center(), 7.5, theme::discret());
             }
             if let Some(images) = images {
                 ui.add_space(10.0);
                 let texte = format!("{images:.0} images/s");
-                ui.label(RichText::new(texte).size(12.0).color(DISCRET));
+                ui.label(RichText::new(texte).size(12.0).color(theme::discret()));
             }
         },
     );
@@ -118,13 +125,13 @@ pub fn barre_titre(
 /// Photo de profil ronde, ou silhouette s'il n'y en a pas.
 pub fn avatar(ui: &egui::Ui, url: Option<&str>, zone: Rect) {
     ui.painter()
-        .circle_filled(zone.center(), zone.width() / 2.0, SURVOL);
+        .circle_filled(zone.center(), zone.width() / 2.0, theme::survol());
     dessiner_icone(
         ui,
         Icone::Compte,
         zone.center(),
         zone.width() * 0.25,
-        DISCRET,
+        theme::discret(),
     );
     if let Some(url) = url
         && let images::Etat::Prete(texture) = images::obtenir(ui.ctx(), url, zone.width())
@@ -181,11 +188,14 @@ pub fn redimensionner(ctx: &egui::Context) {
 pub fn squelette(ui: &egui::Ui, zone: Rect, arrondi: u8) {
     let temps = ui.input(|i| i.time) as f32;
     let vague = ((temps * 3.5 - zone.left() * 0.006 - zone.top() * 0.003).sin() + 1.0) / 2.0;
-    ui.painter().rect_filled(
-        zone,
-        CornerRadius::same(arrondi),
-        Color32::from_white_alpha((14.0 + 24.0 * vague) as u8),
-    );
+    let force = 14.0 + 24.0 * vague;
+    let couleur = if theme::aero() {
+        Color32::from_rgba_unmultiplied(40, 130, 190, (force * 1.8) as u8)
+    } else {
+        Color32::from_white_alpha(force as u8)
+    };
+    ui.painter()
+        .rect_filled(zone, CornerRadius::same(arrondi), couleur);
     ui.ctx().request_repaint_after(IMAGE);
 }
 

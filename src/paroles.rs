@@ -218,8 +218,13 @@ pub fn dessiner(
     let message = |texte: &str| {
         let police = titre(taille.min(20.0));
         let milieu = zone.center();
-        ui.painter()
-            .text(milieu, Align2::CENTER_CENTER, texte, police, DISCRET);
+        ui.painter().text(
+            milieu,
+            Align2::CENTER_CENTER,
+            texte,
+            police,
+            theme::discret(),
+        );
     };
     let Some(morceau) = morceau else {
         message("Lance un titre pour voir ses paroles.");
@@ -290,7 +295,12 @@ fn defiler(
                 (Some(_), true) => "♪",
                 _ => texte,
             };
-            let galerie = dessin.layout(texte.into(), police.clone(), TEXTE, zone.width() - 8.0);
+            let galerie = dessin.layout(
+                texte.into(),
+                police.clone(),
+                theme::texte(),
+                zone.width() - 8.0,
+            );
             let haut = y;
             y += galerie.size().y + ecart;
             (haut, galerie)
@@ -343,7 +353,9 @@ fn defiler(
         let id = id.with(i);
         let allumee = ctx.animate_bool_with_time(id, en_cours == Some(i), 0.25);
         let mut force = if synchro {
-            egui::lerp(0.36..=1.0, allumee)
+            // Du foncé sur du clair s'efface plus vite que l'inverse.
+            let eteinte = if theme::aero() { 0.55 } else { 0.36 };
+            egui::lerp(eteinte..=1.0, allumee)
         } else {
             0.9
         };
@@ -363,7 +375,11 @@ fn defiler(
         // Le haut et le bas s'effacent au lieu d'être coupés net.
         let bord = (place.center().y - zone.top()).min(zone.bottom() - place.center().y);
         force *= (bord / (zone.height() * 0.16).max(1.0)).clamp(0.0, 1.0);
-        dessin.galley_with_override_text_color(place.min, galerie, TEXTE.gamma_multiply(force));
+        dessin.galley_with_override_text_color(
+            place.min,
+            galerie,
+            theme::texte().gamma_multiply(force),
+        );
     }
     ui.data_mut(|d| d.insert_temp(id, suivi));
     choisi
@@ -378,7 +394,14 @@ pub fn page(ui: &mut egui::Ui, etat: &Etat, position: u64) -> Option<u64> {
     let choisi = dessiner(ui, zone, etat.morceau.as_ref(), position, taille);
     let ou = pos2(zone.left(), bas - 14.0);
     let police = FontId::proportional(11.5);
-    ecrire(ui, ou, Align::Min, "Paroles : LRCLIB", police, DISCRET);
+    ecrire(
+        ui,
+        ou,
+        Align::Min,
+        "Paroles : LRCLIB",
+        police,
+        theme::discret(),
+    );
     choisi
 }
 

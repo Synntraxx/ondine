@@ -177,7 +177,14 @@ pub fn bouton_volet(ui: &mut egui::Ui, centre: Pos2, a_gauche: bool, reduite: bo
     } else {
         "Réduire la colonne"
     };
-    if bouton(&mut ui, Icone::Volet(a_gauche), 32.0, None, DISCRET, aide) {
+    if bouton(
+        &mut ui,
+        Icone::Volet(a_gauche),
+        32.0,
+        None,
+        theme::discret(),
+        aide,
+    ) {
         reglages::replier(a_gauche, !reduite);
         ui.ctx().request_repaint();
     }
@@ -190,7 +197,7 @@ pub fn case_reduite(ui: &mut egui::Ui, nom: &str, choisie: bool) -> (Rect, egui:
     let carre = Rect::from_center_size(zone.center(), Vec2::splat(50.0));
     reponse.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, nom));
     if choisie || reponse.hovered() || reponse.has_focus() || reponse.context_menu_opened() {
-        vitre::poser(ui.painter(), carre, 14.0, SURVOL, 0.7);
+        vitre::poser(ui.painter(), carre, 14.0, theme::survol(), 0.7);
     }
     let reponse = reponse.on_hover_cursor(egui::CursorIcon::PointingHand);
     let reponse = flou::bulle(reponse, nom);
@@ -230,15 +237,14 @@ pub fn bibliotheque_reduite(
     let connecte = donnees.connexion == Connexion::Connecte;
     // La playlist écoutée : ses petites barres, posées sur l'image.
     let ecoute = |ui: &egui::Ui, zone: Rect| {
-        ui.painter()
-            .rect_filled(zone, 6, Color32::from_black_alpha(150));
+        ui.painter().rect_filled(zone, 6, theme::sur_image());
         let barres = Rect::from_center_size(zone.center(), Vec2::splat(16.0));
         let niveaux = (!reglages.leger).then_some(niveaux);
         ondes::mini(ui, barres, niveaux, accent());
     };
     defiler_reduite(ui, "colonne réduite", |ui| {
         let (place, reponse) = case_reduite(ui, "Rechercher", *page == Page::Recherche);
-        dessiner_icone(ui, Icone::Loupe, place.center(), 7.5, TEXTE);
+        dessiner_icone(ui, Icone::Loupe, place.center(), 7.5, theme::texte());
         let raccourci = |i: &mut egui::InputState| i.consume_key(egui::Modifiers::CTRL, Key::F);
         if reponse.clicked() || ui.input_mut(raccourci) {
             reglages::replier(true, false);
@@ -255,7 +261,11 @@ pub fn bibliotheque_reduite(
             };
             let choisie = *page == cible;
             let (place, reponse) = case_reduite(ui, cible.nom(), choisie);
-            let couleur = if choisie { TEXTE } else { DISCRET };
+            let couleur = if choisie {
+                theme::texte()
+            } else {
+                theme::discret()
+            };
             if cible == Page::Aimes {
                 vol::cible("aimes", place);
             }
@@ -317,7 +327,9 @@ fn playlists(
 ) {
     const HAUTEUR: f32 = 52.0;
     if donnees.connexion != Connexion::Connecte {
-        ui.label(RichText::new("Connecte ton compte pour voir tes playlists.").color(DISCRET));
+        ui.label(
+            RichText::new("Connecte ton compte pour voir tes playlists.").color(theme::discret()),
+        );
         return;
     }
     if !donnees.bibliotheque_prete && donnees.playlists.is_empty() {
@@ -342,7 +354,7 @@ fn playlists(
             playlist.image.as_deref(),
             &playlist.nom,
             &playlist.detail,
-            if choisie { accent() } else { TEXTE },
+            if choisie { accent() } else { theme::texte() },
             if ecoutee { 28.0 } else { 0.0 },
         );
         if ecoutee {
@@ -371,7 +383,11 @@ fn lien(ui: &mut egui::Ui, icone: Icone, nom: &str, choisi: bool) -> (bool, Rect
     if choisi || reponse.hovered() || reponse.has_focus() {
         survol(ui, zone, RETRAIT_COLONNE, 0.0);
     }
-    let couleur = if choisi { TEXTE } else { DISCRET };
+    let couleur = if choisi {
+        theme::texte()
+    } else {
+        theme::discret()
+    };
     let milieu = zone.center().y;
     dessiner_icone(ui, icone, pos2(zone.left() + 8.0, milieu), 7.0, couleur);
     let place = pos2(zone.left() + 30.0, milieu);
@@ -490,14 +506,18 @@ fn recherches_passees(
         let taille = vec2(ui.available_width(), HAUTEUR_RUBRIQUE);
         let (zone, reponse) = ui.allocate_exact_size(taille, Sense::hover());
         let gauche = zone.left_center() + vec2(8.0, 0.0);
-        ecrire(ui, gauche, Align::Min, nom, titre(13.0), TEXTE);
+        ecrire(ui, gauche, Align::Min, nom, titre(13.0), theme::texte());
         // Une seule fois, en haut : il efface les deux listes.
         if std::mem::take(&mut effacer) {
             let bouton = zone.with_min_x(zone.right() - 80.0);
             let reponse = ui
                 .interact(bouton, reponse.id.with("effacer"), Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
-            let couleur = if reponse.hovered() { TEXTE } else { DISCRET };
+            let couleur = if reponse.hovered() {
+                theme::texte()
+            } else {
+                theme::discret()
+            };
             let droite = zone.right_center() - vec2(8.0, 0.0);
             let police = FontId::proportional(12.0);
             ecrire(ui, droite, Align::Max, "Tout effacer", police, couleur);
@@ -516,15 +536,14 @@ fn recherches_passees(
             Rect::from_center_size(pos2(zone.left() + 28.0, zone.center().y), Vec2::splat(40.0));
         peindre_pochette(ui, morceau.vignette.as_deref(), image, 6);
         if survolee {
-            let voile = Color32::from_black_alpha(150);
-            ui.painter().rect_filled(image, 6, voile);
-            dessiner_icone(ui, Icone::Lecture, image.center(), 6.5, TEXTE);
+            ui.painter().rect_filled(image, 6, theme::sur_image());
+            dessiner_icone(ui, Icone::Lecture, image.center(), 6.5, theme::texte());
         }
         let texte = Rect::from_min_max(
             pos2(image.right() + 12.0, zone.top()),
             zone.max - vec2(40.0, 0.0),
         );
-        deux_lignes(ui, texte, &morceau.titre, "", TEXTE);
+        deux_lignes(ui, texte, &morceau.titre, "", theme::texte());
         sous_titre_artistes(ui, reponse.id, texte, morceau, actions);
         if survolee && croix_popup(ui, zone) {
             actions.push(Action::OublierTrouve(morceau.uri.clone()));
@@ -538,7 +557,11 @@ fn recherches_passees(
     for texte in &recherches[..mots] {
         let (zone, reponse) = ligne_popup(ui, HAUTEUR_RECHERCHE, texte);
         let survolee = reponse.contains_pointer() || reponse.has_focus();
-        let couleur = if survolee { TEXTE } else { DISCRET };
+        let couleur = if survolee {
+            theme::texte()
+        } else {
+            theme::discret()
+        };
         let milieu = zone.center().y;
         let icone = pos2(zone.left() + 28.0, milieu);
         dessiner_icone(ui, Icone::Horloge, icone, 7.0, couleur);
@@ -547,7 +570,7 @@ fn recherches_passees(
             .with_max_x(zone.right() - 40.0);
         // Seule la ligne du haut sert : on la descend au milieu.
         let texte_zone = texte_zone.translate(vec2(0.0, 9.0));
-        deux_lignes(ui, texte_zone, texte, "", TEXTE);
+        deux_lignes(ui, texte_zone, texte, "", theme::texte());
         if survolee && croix_popup(ui, zone) {
             actions.push(Action::OublierRecherche(texte.clone()));
         } else if reponse.clicked() {
@@ -563,7 +586,7 @@ fn ligne_popup(ui: &mut egui::Ui, hauteur: f32, nom: &str) -> (Rect, egui::Respo
     let reponse = reponse.on_hover_cursor(egui::CursorIcon::PointingHand);
     reponse.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, nom));
     if reponse.contains_pointer() || reponse.has_focus() {
-        ui.painter().rect_filled(zone, ARRONDI, SURVOL);
+        ui.painter().rect_filled(zone, ARRONDI, theme::survol());
     }
     (zone, reponse)
 }
@@ -577,16 +600,23 @@ fn croix_popup(ui: &mut egui::Ui, ligne: Rect) -> bool {
             .id_salt(("croix", ligne.top() as i32))
             .max_rect(place),
     );
-    bouton(&mut enfant, Icone::Fermer, 26.0, None, DISCRET, "Oublier")
+    bouton(
+        &mut enfant,
+        Icone::Fermer,
+        26.0,
+        None,
+        theme::discret(),
+        "Oublier",
+    )
 }
 
 /// Un champ avec sa loupe, et une croix pour l'effacer. Arrondi comme les boutons du menu.
 fn champ(ui: &mut egui::Ui, zone: Rect, texte: &mut String, indication: &str) -> egui::Response {
     // Creusé dans le verre plutôt que posé dessus : un fond sombre.
-    let fond = Color32::from_black_alpha(60);
+    let fond = theme::creux();
     vitre::poser(ui.painter(), zone, zone.height() / 2.0, fond, 0.8);
     let loupe = pos2(zone.left() + 20.0, zone.center().y);
-    dessiner_icone(ui, Icone::Loupe, loupe, 7.0, TEXTE);
+    dessiner_icone(ui, Icone::Loupe, loupe, 7.0, theme::texte());
     let croix = if texte.is_empty() { 12.0 } else { 32.0 };
     let interieur = Rect::from_min_max(
         pos2(zone.left() + 36.0, zone.top()),
@@ -597,7 +627,7 @@ fn champ(ui: &mut egui::Ui, zone: Rect, texte: &mut String, indication: &str) ->
     let police = FontId::proportional(14.0);
     let hauteur = ui
         .painter()
-        .layout_no_wrap("H".into(), police.clone(), TEXTE)
+        .layout_no_wrap("H".into(), police.clone(), theme::texte())
         .size()
         .y;
     let interieur = interieur.translate(vec2(0.0, hauteur / 2.0 - milieu_majuscules(ui, &police)));
@@ -618,7 +648,14 @@ fn champ(ui: &mut egui::Ui, zone: Rect, texte: &mut String, indication: &str) ->
             Vec2::splat(24.0),
         );
         let mut enfant = ui.new_child(UiBuilder::new().max_rect(place));
-        if bouton(&mut enfant, Icone::Fermer, 24.0, None, DISCRET, "Effacer") {
+        if bouton(
+            &mut enfant,
+            Icone::Fermer,
+            24.0,
+            None,
+            theme::discret(),
+            "Effacer",
+        ) {
             texte.clear();
             reponse.mark_changed();
         }
@@ -782,7 +819,7 @@ fn rangee_de_cartes(
     let ligne_titre = ui.label(RichText::new(nom).font(titre(20.0))).rect;
     ui.add_space(8.0);
     if nombre == 0 {
-        ui.label(RichText::new(vide).color(DISCRET));
+        ui.label(RichText::new(vide).color(theme::discret()));
     } else {
         let (_, cote) = grille(ui.available_width());
         defilement::horizontal(ui, nom, ligne_titre, cote + ESPACE_CARTES, |ui| {
@@ -797,7 +834,9 @@ fn rangee_de_cartes(
 
 pub fn albums(ui: &mut egui::Ui, donnees: &Donnees, actions: &mut Actions) {
     ui.label(RichText::new("Albums").font(titre(28.0)));
-    ui.label(RichText::new(format!("{} enregistrés", donnees.albums.len())).color(DISCRET));
+    ui.label(
+        RichText::new(format!("{} enregistrés", donnees.albums.len())).color(theme::discret()),
+    );
     ui.add_space(12.0);
     defilement::vertical(ui, "albums", |ui, zone| {
         let (par_ligne, cote) = grille(ui.available_width());
@@ -873,7 +912,7 @@ pub fn artiste(
                 return;
             }
             if fiche.morceaux.is_empty() {
-                ui.label(RichText::new("Aucun titre trouvé.").color(DISCRET));
+                ui.label(RichText::new("Aucun titre trouvé.").color(theme::discret()));
             }
             ui.scope(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
@@ -905,7 +944,7 @@ fn banniere(
     let photo_large = (hauteur * 1.5).min((largeur - 300.0).max(largeur * 0.42));
     let (zone, _) = ui.allocate_exact_size(vec2(largeur, hauteur), Sense::hover());
     let arrondi = CornerRadius::same(14);
-    ui.painter().rect_filled(zone, arrondi, RAIL);
+    ui.painter().rect_filled(zone, arrondi, theme::rail());
     if let Some(url) = fiche.image.as_deref().or(artiste.image.as_deref()) {
         if let Some((flou, _)) = images::obtenir_floue(ui.ctx(), url) {
             let bande = Rect::from_min_max(pos2(0.0, 0.3), pos2(1.0, 0.7));
@@ -913,6 +952,11 @@ fn banniere(
                 RectShape::filled(zone, arrondi, Color32::from_white_alpha(230))
                     .with_texture(flou, bande),
             );
+            if theme::aero() {
+                // Le nom s'écrit en foncé : l'image derrière lui doit rester pâle.
+                ui.painter()
+                    .rect_filled(zone, arrondi, Color32::from_white_alpha(165));
+            }
         }
         if let images::Etat::Prete(photo) = images::obtenir(ui.ctx(), url, photo_large) {
             let cadre = zone.with_min_x(zone.right() - photo_large);
@@ -989,7 +1033,7 @@ fn a_propos(ui: &mut egui::Ui, artiste: &Collection, donnees: &Donnees) {
             let mut texte = egui::text::LayoutJob::simple(
                 bio.texte.clone(),
                 FontId::proportional(14.0),
-                DISCRET,
+                theme::discret(),
                 ui.available_width(),
             );
             if !ouverte {
@@ -1007,17 +1051,17 @@ fn a_propos(ui: &mut egui::Ui, artiste: &Collection, donnees: &Donnees) {
                     ui.data_mut(|d| d.insert_temp(id, ouverte));
                 }
                 let source = RichText::new(format!("Source : {}", bio.source)).size(12.0);
-                ui.hyperlink_to(source.color(DISCRET), &bio.lien);
+                ui.hyperlink_to(source.color(theme::discret()), &bio.lien);
             });
         }
         None => {
-            ui.label(RichText::new("Pas de biographie pour cet artiste.").color(DISCRET));
+            ui.label(RichText::new("Pas de biographie pour cet artiste.").color(theme::discret()));
         }
     }
     ui.add_space(8.0);
     if infos.ecoutes.is_some() {
         let texte = "Écoutes : celles des utilisateurs de ListenBrainz, bien moins nombreux que ceux de Spotify.";
-        let texte = RichText::new(texte).size(12.0).color(DISCRET);
+        let texte = RichText::new(texte).size(12.0).color(theme::discret());
         ui.hyperlink_to(texte, "https://listenbrainz.org");
     }
 }
@@ -1096,9 +1140,9 @@ pub fn discographie(
         ] {
             let choisi = filtre == choix;
             let (fond, couleur) = if choisi {
-                (TEXTE, NOIR)
+                (theme::texte(), theme::inverse())
             } else {
-                (SURVOL, TEXTE)
+                (theme::survol(), theme::texte())
             };
             let texte = RichText::new(nom).size(12.5).color(couleur);
             let bouton = egui::Button::new(texte)
@@ -1134,7 +1178,7 @@ pub fn discographie(
         } else {
             "Liste incomplète pour l'instant : Spotify limite cette demande.".to_string()
         };
-        ui.label(RichText::new(texte).size(12.5).color(DISCRET));
+        ui.label(RichText::new(texte).size(12.5).color(theme::discret()));
         ui.add_space(8.0);
         if fiche.albums.is_empty() {
             if bouton_texte(ui, "Réessayer", true) {
@@ -1144,7 +1188,7 @@ pub fn discographie(
         }
     }
     if albums.is_empty() {
-        ui.label(RichText::new("Rien dans cette catégorie.").color(DISCRET));
+        ui.label(RichText::new("Rien dans cette catégorie.").color(theme::discret()));
         return;
     }
     ui.spacing_mut().item_spacing.y = 4.0;
@@ -1268,7 +1312,7 @@ pub fn liste(
             } else {
                 "Aucun titre ne correspond."
             };
-            ui.label(RichText::new(texte).color(DISCRET));
+            ui.label(RichText::new(texte).color(theme::discret()));
         } else if liste.erreur.is_none() {
             ui.spacing_mut().item_spacing.y = 2.0;
             fenetre::lignes_squelettes(ui, 7);
@@ -1369,7 +1413,7 @@ fn outils_liste(ui: &mut egui::Ui, zone: Rect, selection: &mut Selection, avec_a
         let (couleur, aide) = if selection.aimes {
             (accent(), "Montrer tous les titres")
         } else {
-            (DISCRET, "Seulement les titres aimés")
+            (theme::discret(), "Seulement les titres aimés")
         };
         if bouton(
             &mut ui,
@@ -1449,7 +1493,7 @@ fn entete_liste(
                 Some(album) => detail = format!("{}  {detail}", album.detail),
                 None => {}
             }
-            ui.label(RichText::new(detail).color(DISCRET));
+            ui.label(RichText::new(detail).color(theme::discret()));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 let vert = Some(accent());
@@ -1461,7 +1505,14 @@ fn entete_liste(
                     });
                 }
                 let aide = "Lire en aléatoire";
-                if bouton(ui, Icone::Aleatoire, 36.0, Some(SURVOL), TEXTE, aide) {
+                if bouton(
+                    ui,
+                    Icone::Aleatoire,
+                    36.0,
+                    Some(theme::survol()),
+                    theme::texte(),
+                    aide,
+                ) {
                     let mut uris: Vec<String> = match (collection, choisis) {
                         (_, Some(c)) => c.iter().map(|i| liste.morceaux[*i].uri.clone()).collect(),
                         (Some(_), None) => Vec::new(),
@@ -1487,7 +1538,7 @@ fn entete_liste(
                     } else {
                         "Retirer de tes playlists"
                     };
-                    if bouton(ui, Icone::Corbeille, 34.0, None, DISCRET, aide) {
+                    if bouton(ui, Icone::Corbeille, 34.0, None, theme::discret(), aide) {
                         actions.push(Action::DemanderSuppression(playlist.clone()));
                     }
                 }
@@ -1567,7 +1618,7 @@ fn rangee(
             Align2::CENTER_CENTER,
             numero + 1,
             FontId::proportional(13.0),
-            if en_cours { accent() } else { DISCRET },
+            if en_cours { accent() } else { theme::discret() },
         );
     }
     let pochette = Rect::from_center_size(pos2(zone.left() + 55.0, milieu), Vec2::splat(42.0));
@@ -1585,7 +1636,7 @@ fn rangee(
                 Align2::RIGHT_CENTER,
                 infos::abreger(*ecoutes),
                 FontId::proportional(13.0),
-                DISCRET,
+                theme::discret(),
             );
         }
         actions_a - ECOUTES
@@ -1608,13 +1659,20 @@ fn rangee(
     let colonne = |gauche: f32, droite: f32| {
         Rect::from_min_max(pos2(gauche, zone.top()), pos2(droite - 12.0, zone.bottom()))
     };
-    let couleur = if en_cours { accent() } else { TEXTE };
+    let couleur = if en_cours { accent() } else { theme::texte() };
     deux_lignes(ui, colonne(debut, coupure), &morceau.titre, "", couleur);
     let zone_artistes = colonne(debut, coupure);
     sous_titre_artistes(ui, reponse.id, zone_artistes, morceau, actions);
     if let Some(date) = date.as_deref().filter(|_| colonne_date) {
         let police = FontId::proportional(13.0);
-        ecrire(ui, pos2(fin, milieu), Align::Min, date, police, DISCRET);
+        ecrire(
+            ui,
+            pos2(fin, milieu),
+            Align::Min,
+            date,
+            police,
+            theme::discret(),
+        );
     }
     if let Some(date) = date.as_deref().filter(|_| large && !colonne_date) {
         let zone = colonne(coupure, fin);
@@ -1622,13 +1680,13 @@ fn rangee(
             let mut ligne = egui::text::LayoutJob::simple_singleline(
                 texte.to_string(),
                 FontId::proportional(taille),
-                DISCRET,
+                theme::discret(),
             );
             ligne.wrap = egui::text::TextWrapping::truncate_at_width(zone.width());
             let haut = milieu + y - milieu_majuscules(ui, &FontId::proportional(taille));
             let galerie = ui.painter().layout_job(ligne);
             ui.painter()
-                .galley(pos2(zone.left(), haut), galerie, DISCRET);
+                .galley(pos2(zone.left(), haut), galerie, theme::discret());
         }
     } else if large {
         let mut enfant = ui.new_child(
@@ -1636,7 +1694,9 @@ fn rangee(
                 .max_rect(colonne(coupure, fin))
                 .layout(Layout::left_to_right(Align::Center)),
         );
-        let album = RichText::new(&morceau.album).size(13.0).color(DISCRET);
+        let album = RichText::new(&morceau.album)
+            .size(13.0)
+            .color(theme::discret());
         enfant.add(Label::new(album).truncate().sense(Sense::hover()));
     }
 
@@ -1659,7 +1719,7 @@ fn rangee(
         }
     }
     let duree = RichText::new(minutes(morceau.duree_ms)).size(13.0);
-    boutons.label(duree.color(DISCRET));
+    boutons.label(duree.color(theme::discret()));
 
     menus::morceau(&reponse, morceau, playlist, donnees, actions);
     reponse.clicked() && !morceau.uri.is_empty()
@@ -1683,7 +1743,7 @@ pub fn recherche(ui: &mut egui::Ui, etat: &Etat, donnees: &Donnees, actions: &mu
         return;
     }
     if r.texte.is_empty() {
-        ui.label(RichText::new("Tape au moins deux lettres.").color(DISCRET));
+        ui.label(RichText::new("Tape au moins deux lettres.").color(theme::discret()));
         return;
     }
     if r.morceaux.is_empty()
@@ -1825,7 +1885,7 @@ pub fn compte(ui: &mut egui::Ui, donnees: &Donnees, client_id: &mut String, acti
                 RichText::new(
                     "Le « Client secret » n'est pas nécessaire : ne le colle nulle part.",
                 )
-                .color(DISCRET),
+                .color(theme::discret()),
             );
             ui.add_space(12.0);
             ui.add(
@@ -1843,7 +1903,7 @@ pub fn compte(ui: &mut egui::Ui, donnees: &Donnees, client_id: &mut String, acti
                 }
             });
             if !valide && !id.is_empty() {
-                ui.label(RichText::new("Le Client ID fait 32 caractères.").color(DISCRET));
+                ui.label(RichText::new("Le Client ID fait 32 caractères.").color(theme::discret()));
             }
         }
     }
@@ -1857,7 +1917,7 @@ fn bouton_texte_reponse(ui: &mut egui::Ui, texte: &str, principal: bool) -> egui
     let (fond, couleur) = if principal {
         (accent(), sur_accent())
     } else {
-        (SURVOL, TEXTE)
+        (theme::survol(), theme::texte())
     };
     let police = titre(14.0);
     let galerie = ui
@@ -1870,7 +1930,7 @@ fn bouton_texte_reponse(ui: &mut egui::Ui, texte: &str, principal: bool) -> egui
     let rayon = zone.height() / 2.0;
     vitre::poser(ui.painter(), zone, rayon, fond, 1.0);
     if reponse.hovered() || reponse.has_focus() {
-        ui.painter().rect_filled(zone, rayon, SURVOL);
+        ui.painter().rect_filled(zone, rayon, theme::survol());
     }
     ecrire(ui, zone.center(), Align::Center, texte, police, couleur);
     reponse

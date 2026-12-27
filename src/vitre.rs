@@ -27,6 +27,9 @@ pub fn forme(zone: Rect, rayon: f32, fond: Color32, eclat: f32) -> Shape {
     if reglages::leger() || eclat <= 0.0 || zone.width() < 4.0 || zone.height() < 4.0 {
         return base;
     }
+    if theme::aero() {
+        return brillante(zone, rayon, fond, eclat.min(1.0));
+    }
     let tour = contour(zone, rayon);
     // Une lueur qui part du bord et s'éteint vers le milieu.
     let profondeur = (zone.height() * 0.4).min(12.0);
@@ -54,6 +57,50 @@ pub fn forme(zone: Rect, rayon: f32, fond: Color32, eclat: f32) -> Shape {
         |n| trait_(n) * eclat,
     );
     Shape::Vec(vec![base, Shape::mesh(verre)])
+}
+
+/// En Frutiger Aero : un reflet net sur la moitié du haut, une lueur en bas, un trait autour.
+fn brillante(zone: Rect, rayon: f32, fond: Color32, eclat: f32) -> Shape {
+    let mut formes = vec![Shape::rect_filled(zone, rayon, fond)];
+    let dedans = zone.shrink(1.0);
+    let haute = zone.height();
+    // Sans fond, c'est posé par-dessus un texte : il ne faut pas le cacher.
+    if fond.a() > 0 {
+        let reflet = if haute <= 64.0 {
+            vec![
+                (0.0, 0.58 * eclat),
+                (0.48, 0.16 * eclat),
+                (0.48, 0.0),
+                (1.0, 0.30 * eclat),
+            ]
+        } else {
+            // Sur une grande plaque, une coupure nette couperait aussi le texte.
+            vec![(0.0, 0.62 * eclat), ((56.0 / haute).min(1.0), 0.0)]
+        };
+        formes.push(aero::degrade(dedans, (rayon - 1.0).max(0.0), &reflet));
+    }
+    let [r, v, b, a] = fond.to_array();
+    let pale = r.min(v).min(b) > 170;
+    let bord = if a == 255 && !pale {
+        fond.lerp_to_gamma(NOIR, 0.35)
+    } else {
+        Color32::from_rgba_unmultiplied(28, 108, 168, (70.0 + 60.0 * eclat) as u8)
+    };
+    let clair = Color32::from_white_alpha((150.0 * eclat) as u8);
+    let cote = egui::StrokeKind::Inside;
+    formes.push(Shape::rect_stroke(
+        dedans,
+        (rayon - 1.0).max(0.0),
+        Stroke::new(1.0, clair),
+        cote,
+    ));
+    formes.push(Shape::rect_stroke(
+        zone,
+        rayon,
+        Stroke::new(1.0, bord),
+        cote,
+    ));
+    Shape::Vec(formes)
 }
 
 /// Le tour d'un rectangle aux coins ronds : chaque point et la direction vers l'extérieur.
@@ -112,7 +159,7 @@ mod tests {
         let zone = Rect::from_min_size(pos2(10.0, 20.0), vec2(120.0, 34.0));
         // Un rayon trop grand devient une pilule, sans déborder.
         for rayon in [0.0, 8.0, 17.0, 90.0] {
-            let Shape::Vec(formes) = forme(zone, rayon, SURVOL, 1.0) else {
+            let Shape::Vec(formes) = forme(zone, rayon, theme::survol(), 1.0) else {
                 panic!("pas de reflets");
             };
             let Shape::Mesh(verre) = &formes[1] else {

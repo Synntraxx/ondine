@@ -181,7 +181,11 @@ pub fn bouton(ui: &mut egui::Ui) {
         }
         None => ("Minuteur de sommeil".into(), String::new()),
     };
-    let couleur = if court.is_empty() { TEXTE } else { accent() };
+    let couleur = if court.is_empty() {
+        theme::texte()
+    } else {
+        accent()
+    };
     let reponse = bouton_reponse(ui, Icone::Lune, 30.0, None, couleur, &aide);
     if !court.is_empty() {
         ui.label(RichText::new(court).size(12.0).color(accent()));
@@ -211,7 +215,7 @@ fn panneau(ui: &mut egui::Ui) {
 }
 
 fn contenu(ui: &mut egui::Ui, r: &mut Reglages) {
-    let discret = |texte: String| RichText::new(texte).size(12.5).color(DISCRET);
+    let discret = |texte: String| RichText::new(texte).size(12.5).color(theme::discret());
     ui.label(RichText::new("Minuteur de sommeil").font(titre(16.0)));
     let en_cours = arret();
     let texte = match en_cours {
@@ -269,18 +273,25 @@ fn choisir_heure(ui: &mut egui::Ui, heure: &mut u16) {
             Icone::Gauche,
             26.0,
             None,
-            DISCRET,
+            theme::discret(),
             &format!("Moins ({nom})"),
         );
         let (zone, _) = ui.allocate_exact_size(vec2(28.0, 26.0), Sense::hover());
         let texte = format!("{valeur:02}");
-        ecrire(ui, zone.center(), Align::Center, &texte, titre(17.0), TEXTE);
+        ecrire(
+            ui,
+            zone.center(),
+            Align::Center,
+            &texte,
+            titre(17.0),
+            theme::texte(),
+        );
         let plus = super::bouton(
             ui,
             Icone::Droite,
             26.0,
             None,
-            DISCRET,
+            theme::discret(),
             &format!("Plus ({nom})"),
         );
         // Les minutes tournent sans changer l'heure.

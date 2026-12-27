@@ -3,6 +3,7 @@
 // Pas de fenêtre de terminal pour la version installée ; elle reste avec `cargo run`.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod aero;
 mod airplay;
 mod barre_taches;
 mod compte;
@@ -31,6 +32,7 @@ mod soloist;
 mod sorties;
 mod spectre;
 mod stockage;
+mod theme;
 mod verre;
 mod visibilite;
 mod vitre;
@@ -56,23 +58,14 @@ use soloist::{Artiste, Client, Etat, Morceau, Repetition, maintenant_ms};
 use spectre::{Niveaux, Spectre};
 
 const NOIR: Color32 = Color32::from_rgb(0, 0, 0);
-/// Voiles blancs transparents : le fond en verre se voit au travers.
-const SURVOL: Color32 = Color32::from_rgba_premultiplied(26, 26, 26, 26);
-const RAIL: Color32 = Color32::from_rgba_premultiplied(58, 58, 58, 58);
-const FILET: Color32 = Color32::from_rgba_premultiplied(34, 34, 34, 34);
-const MENU: Color32 = Color32::from_rgb(34, 31, 35);
 
 /// Rythme des animations, vers 60 images/s. En dessous de 17 ms, egui redessine aussi vite que l'écran le permet.
 const IMAGE: Duration = Duration::from_millis(17);
-const TEXTE: Color32 = Color32::from_rgb(245, 241, 238);
-const DISCRET: Color32 = Color32::from_rgb(184, 178, 181);
 /// Coins des boutons, des lignes survolées et du champ de recherche.
 const ARRONDI: u8 = 13;
 /// Coins des petites lignes et des listes à ranger.
 const ARRONDI_BOUTON: u8 = 12;
 const ARRONDI_MENU: f32 = 18.0;
-/// Le verre clair du bouton lecture et des boules.
-const GOUTTE: Color32 = Color32::from_rgba_premultiplied(66, 66, 66, 66);
 
 /// Police demi-grasse, pour les titres.
 fn titre(taille: f32) -> FontId {
@@ -353,7 +346,7 @@ impl Ondine {
                 pos2(image.right() + 14.0, gauche.top()),
                 gauche.max - vec2(44.0, 0.0),
             );
-            deux_lignes(ui, texte, &morceau.titre, "", TEXTE);
+            deux_lignes(ui, texte, &morceau.titre, "", theme::texte());
             sous_titre_artistes(ui, id, texte, morceau, actions);
             if donnees.connexion == Connexion::Connecte {
                 let zone_coeur = Rect::from_center_size(
@@ -378,7 +371,14 @@ impl Ondine {
                 .layout(Layout::right_to_left(Align::Center)),
         );
         let aide = "Plein écran (F11)";
-        if bouton(&mut reglages, Icone::PleinEcran, 32.0, None, TEXTE, aide) {
+        if bouton(
+            &mut reglages,
+            Icone::PleinEcran,
+            32.0,
+            None,
+            theme::texte(),
+            aide,
+        ) {
             self.basculer_plein_ecran(reglages.ctx());
         }
         // Dans une petite fenêtre, le temps et le volume passent d'abord.
@@ -389,7 +389,7 @@ impl Ondine {
                 Icone::Mini,
                 32.0,
                 None,
-                TEXTE,
+                theme::texte(),
                 "Mini lecteur",
             )
         {
@@ -397,7 +397,7 @@ impl Ondine {
         }
         bouton_sortie(&mut reglages, tout.top());
         let ouvertes = self.page == Page::Paroles;
-        let couleur = if ouvertes { accent() } else { TEXTE };
+        let couleur = if ouvertes { accent() } else { theme::texte() };
         if bouton(&mut reglages, Icone::Micro, 32.0, None, couleur, "Paroles") {
             actions.push(if ouvertes {
                 Action::Retour
@@ -426,13 +426,20 @@ impl Ondine {
                 (ligne.right() + 10.0, Align::Min, duree),
             ] {
                 let police = police.clone();
-                ecrire(ui, pos2(x, y), cote, &minutes(valeur), police, DISCRET);
+                ecrire(
+                    ui,
+                    pos2(x, y),
+                    cote,
+                    &minutes(valeur),
+                    police,
+                    theme::discret(),
+                );
             }
             String::new()
         } else {
             format!("{} / {}", minutes(position), minutes(duree))
         };
-        let reponse = reglages.label(RichText::new(temps).size(12.0).color(DISCRET));
+        let reponse = reglages.label(RichText::new(temps).size(12.0).color(theme::discret()));
         if etat.bloque(maintenant_ms()) {
             flou::bulle(
                 reponse,
@@ -451,7 +458,7 @@ impl Ondine {
     /// Les boutons de lecture, dans l'ordre choisi dans les réglages.
     fn boutons(&self, ui: &mut egui::Ui, etat: &Etat) {
         const ESPACE: f32 = 12.0;
-        let teinte = |actif: bool| if actif { accent() } else { DISCRET };
+        let teinte = |actif: bool| if actif { accent() } else { theme::discret() };
         let reglages = reglages::actuels();
         let visibles: Vec<&str> = reglages
             .commandes
@@ -481,7 +488,7 @@ impl Ondine {
                         }
                         "precedent" => {
                             let aide = "Morceau précédent";
-                            if bouton(ui, Icone::Precedent, 34.0, None, TEXTE, aide) {
+                            if bouton(ui, Icone::Precedent, 34.0, None, theme::texte(), aide) {
                                 self.client.envoyer("skip_prev");
                             }
                         }
@@ -491,13 +498,14 @@ impl Ondine {
                             } else {
                                 (Icone::Lecture, "play", "Lecture")
                             };
-                            if bouton(ui, icone, 44.0, Some(GOUTTE), TEXTE, aide) {
+                            if bouton(ui, icone, 44.0, Some(theme::goutte()), theme::texte(), aide)
+                            {
                                 self.client.envoyer(commande);
                             }
                         }
                         "suivant" => {
                             let aide = "Morceau suivant";
-                            if bouton(ui, Icone::Suivant, 34.0, None, TEXTE, aide) {
+                            if bouton(ui, Icone::Suivant, 34.0, None, theme::texte(), aide) {
                                 self.client.envoyer("skip_next");
                             }
                         }
@@ -561,7 +569,7 @@ impl Ondine {
         // Un peu plus épaisse quand elle flotte dans le verre.
         let fine = if arrondi > 0 { 5.0 } else { 3.0 };
         let ligne = zone.with_max_y(zone.top() + if actif { 7.0 } else { fine });
-        ui.painter().rect_filled(ligne, arrondi, RAIL);
+        ui.painter().rect_filled(ligne, arrondi, theme::rail());
         ui.painter()
             .rect_filled(ligne.with_max_x(x), arrondi, self.fond.couleur());
         if actif {
@@ -663,7 +671,7 @@ impl Ondine {
         };
         let valeur = RichText::new(format!("{volume:.0}"))
             .size(11.5)
-            .color(DISCRET);
+            .color(theme::discret());
         ui.add_sized([26.0, 18.0], Label::new(valeur));
         let reponse = curseur(
             ui,
@@ -681,7 +689,14 @@ impl Ondine {
             _ => (2, "Couper le son"),
         };
         ui.add_enabled_ui(etat.connecte, |ui| {
-            if bouton(ui, Icone::Volume(niveau), 30.0, None, DISCRET, aide) {
+            if bouton(
+                ui,
+                Icone::Volume(niveau),
+                30.0,
+                None,
+                theme::discret(),
+                aide,
+            ) {
                 self.basculer_muet(volume);
             }
         });
@@ -967,7 +982,7 @@ impl Ondine {
                 };
                 ui.label(RichText::new(question).font(titre(18.0)));
                 ui.add_space(6.0);
-                ui.label(RichText::new(detail).color(DISCRET));
+                ui.label(RichText::new(detail).color(theme::discret()));
                 ui.add_space(14.0);
                 if !donnees.peut_modifier {
                     ui.label("Spotify doit d'abord t'autoriser à modifier tes playlists.");
@@ -1238,6 +1253,13 @@ impl eframe::App for Ondine {
         let reglages = reglages::actuels();
         let [largeur_gauche, largeur_droite] = reglages::colonnes(ecran.width());
         let [gauche_reduite, droite_reduite] = reglages.reduites;
+        let aero = theme::aero();
+        if aero {
+            let largeurs = [largeur_gauche, largeur_droite];
+            aero::colonnes(ui.painter(), ecran, largeurs, bas_traits);
+        }
+        // En Frutiger Aero, l'espace entre les panneaux suffit à séparer les colonnes.
+        let trait_colonne = if aero { Color32::TRANSPARENT } else { filet() };
         let menu = egui::Panel::left("bibliotheque")
             .resizable(false)
             .show_separator_line(false)
@@ -1279,7 +1301,7 @@ impl eframe::App for Ondine {
         ui.painter().vline(
             menu.right(),
             menu.top()..=bas_traits,
-            Stroke::new(1.0, filet()),
+            Stroke::new(1.0, trait_colonne),
         );
         egui::Panel::top("titre")
             .resizable(false)
@@ -1341,7 +1363,7 @@ impl eframe::App for Ondine {
         ui.painter().vline(
             cote.left(),
             cote.top()..=bas_traits,
-            Stroke::new(1.0, filet()),
+            Stroke::new(1.0, trait_colonne),
         );
         egui::CentralPanel::default()
             .frame(marges(28, 14, 6, 0))
@@ -1483,7 +1505,7 @@ fn curseur(
     let x = zone.left() + rayon + (*valeur - debut) / (fin - debut) * course;
     let milieu = zone.center().y;
     let rail = Rect::from_x_y_ranges(zone.x_range(), milieu - 3.0..=milieu + 3.0);
-    ui.painter().rect_filled(rail, 3, RAIL);
+    ui.painter().rect_filled(rail, 3, theme::rail());
     ui.painter().rect_filled(rail.with_max_x(x), 3, couleur);
     let taille = if reponse.hovered() || reponse.dragged() {
         vec2(28.0, 19.0)
@@ -1497,7 +1519,11 @@ fn curseur(
 /// La boule d'un curseur ou d'un interrupteur : une goutte de verre qui grossit ce qu'elle couvre.
 fn boule(dessin: &egui::Painter, centre: Pos2, taille: Vec2) {
     let zone = Rect::from_center_size(centre, taille);
-    flou::poser(dessin, zone, flou::Verre::goutte(taille.y / 2.0, GOUTTE));
+    flou::poser(
+        dessin,
+        zone,
+        flou::Verre::goutte(taille.y / 2.0, theme::goutte()),
+    );
 }
 
 /// Panneau de droite : le morceau en cours, en grand.
@@ -1570,7 +1596,7 @@ fn en_cours(ui: &mut egui::Ui, etat: &Etat, donnees: &Donnees, actions: &mut Act
     ui.label(RichText::new("À suivre").font(titre(15.0)));
     ui.add_space(2.0);
     if etat.file.is_empty() {
-        ui.label(RichText::new("La file d'attente est vide.").color(DISCRET));
+        ui.label(RichText::new("La file d'attente est vide.").color(theme::discret()));
         return;
     }
     ui.spacing_mut().item_spacing.y = 2.0;
@@ -1597,12 +1623,12 @@ fn artistes_cliquables(
 ) {
     let police = FontId::proportional(15.0);
     if artistes.is_empty() {
-        ui.add(Label::new(RichText::new(secours).font(police).color(DISCRET)).truncate());
+        ui.add(Label::new(RichText::new(secours).font(police).color(theme::discret())).truncate());
         return;
     }
     let largeur = |ui: &egui::Ui, texte: &str| {
         let dessin = ui.painter();
-        let galerie = dessin.layout_no_wrap(texte.to_string(), police.clone(), DISCRET);
+        let galerie = dessin.layout_no_wrap(texte.to_string(), police.clone(), theme::discret());
         galerie.size().x
     };
     let place = ui.available_width();
@@ -1666,7 +1692,7 @@ fn nom_artiste(
     let (largeur, coupe) = (galerie.size().x, galerie.elided);
     let milieu = zone.center().y;
     let haut = pos2(zone.left(), milieu - milieu_majuscules(ui, police));
-    let mut couleur = DISCRET;
+    let mut couleur = theme::discret();
     if let Some(cible) = Collection::artiste(artiste) {
         let place = Rect::from_min_size(haut, galerie.size());
         let reponse = ui
@@ -1674,7 +1700,7 @@ fn nom_artiste(
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         reponse.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, nom));
         if reponse.hovered() || reponse.has_focus() {
-            couleur = TEXTE;
+            couleur = theme::texte();
             // Le nom seulement, pas la virgule.
             let nom = ui
                 .painter()
@@ -1766,7 +1792,7 @@ fn carte(
         pos2(image.left(), image.bottom() + 4.0),
         zone.max - Vec2::splat(6.0),
     );
-    deux_lignes(ui, texte, haut, bas, TEXTE);
+    deux_lignes(ui, texte, haut, bas, theme::texte());
     let sur_bouton = reponse
         .interact_pointer_pos()
         .is_some_and(|p| p.distance(centre) <= 18.0);
@@ -1790,7 +1816,7 @@ fn survol(ui: &egui::Ui, zone: Rect, gauche: f32, droite: f32) {
     let limite = ui.clip_rect().expand2(vec2(gauche.max(droite), 0.0));
     let mut dessin = ui.painter().clone();
     dessin.set_clip_rect(limite);
-    vitre::poser(&dessin, fond, f32::from(ARRONDI), SURVOL, 0.55);
+    vitre::poser(&dessin, fond, f32::from(ARRONDI), theme::survol(), 0.55);
 }
 
 fn ligne(
@@ -1806,7 +1832,7 @@ fn ligne(
         url,
         haut,
         bas,
-        if choisie { accent() } else { TEXTE },
+        if choisie { accent() } else { theme::texte() },
         0.0,
     )
 }
@@ -1818,7 +1844,7 @@ fn ligne_haute(
     haut: &str,
     bas: &str,
 ) -> egui::Response {
-    ligne_libre(ui, hauteur, url, haut, bas, TEXTE, 0.0)
+    ligne_libre(ui, hauteur, url, haut, bas, theme::texte(), 0.0)
 }
 
 /// Une ligne avec image et deux textes. `reserve` : place gardée libre à droite.
@@ -1854,7 +1880,7 @@ fn ligne_libre(
 /// au-dessus du lecteur, dont `haut` est le bord (ou juste au-dessus du bouton, sans bord).
 fn bouton_sortie(ui: &mut egui::Ui, haut: f32) {
     let couleur = if reglages::actuels().sorties.is_empty() {
-        DISCRET
+        theme::discret()
     } else {
         accent()
     };
@@ -1895,7 +1921,9 @@ fn ouvrir_spotify() {
 fn lecture_ailleurs(ui: &mut egui::Ui, ailleurs: &compte::Ailleurs) {
     let police = titre(14.0);
     let largeur = |texte: &str, police: FontId| {
-        let texte = ui.painter().layout_no_wrap(texte.into(), police, TEXTE);
+        let texte = ui
+            .painter()
+            .layout_no_wrap(texte.into(), police, theme::texte());
         texte.size().x
     };
     let voulue =
@@ -1908,7 +1936,14 @@ fn lecture_ailleurs(ui: &mut egui::Ui, ailleurs: &compte::Ailleurs) {
     let milieu = zone.center().y;
     let haut = pos2(texte.left(), milieu - 9.0);
     let petite = FontId::proportional(12.0);
-    ecrire(ui, haut, Align::Min, "Lecture sur", petite, DISCRET);
+    ecrire(
+        ui,
+        haut,
+        Align::Min,
+        "Lecture sur",
+        petite,
+        theme::discret(),
+    );
     // La ligne du haut de `deux_lignes` sait couper un nom trop long.
     let bas = texte.translate(vec2(0.0, 17.0));
     deux_lignes(ui, bas, &ailleurs.appareil, "", accent());
@@ -1924,7 +1959,7 @@ fn coeur(ui: &mut egui::Ui, aime: bool) -> bool {
     let (couleur, aide) = if aime {
         (accent(), "Retirer de la bibliothèque")
     } else {
-        (DISCRET, "Ajouter à la bibliothèque")
+        (theme::discret(), "Ajouter à la bibliothèque")
     };
     bouton(ui, Icone::Coeur(aime), 34.0, None, couleur, aide)
 }
@@ -1933,7 +1968,7 @@ fn coeur(ui: &mut egui::Ui, aime: bool) -> bool {
 fn milieu_majuscules(ui: &egui::Ui, police: &FontId) -> f32 {
     let lettre = ui
         .painter()
-        .layout_no_wrap("H".into(), police.clone(), TEXTE);
+        .layout_no_wrap("H".into(), police.clone(), theme::texte());
     lettre.mesh_bounds.center().y
 }
 
@@ -1956,7 +1991,12 @@ fn deux_lignes(ui: &mut egui::Ui, zone: Rect, haut: &str, bas: &str, couleur: Co
     let milieu = zone.center().y;
     let rangees = [
         (haut, titre(14.0), couleur, milieu - 9.0),
-        (bas, FontId::proportional(12.0), DISCRET, milieu + 10.0),
+        (
+            bas,
+            FontId::proportional(12.0),
+            theme::discret(),
+            milieu + 10.0,
+        ),
     ];
     for (texte, police, couleur, y) in rangees {
         let haut = y - milieu_majuscules(ui, &police);
@@ -1983,8 +2023,8 @@ fn dessiner_pochette(ui: &egui::Ui, url: Option<&str>, zone: Rect, arrondi: u8, 
     // Disque dessiné, visible sans pochette ou pendant son chargement.
     let dessin = ui.painter();
     let (centre, cote) = (zone.center(), zone.width());
-    dessin.rect_filled(zone, CornerRadius::same(arrondi), SURVOL);
-    dessin.circle_filled(centre, cote * 0.34, RAIL);
+    dessin.rect_filled(zone, CornerRadius::same(arrondi), theme::survol());
+    dessin.circle_filled(centre, cote * 0.34, theme::rail());
     dessin.circle_filled(centre, cote * 0.12, accent());
     dessin.circle_filled(centre, cote * 0.03, NOIR);
     let Some(url) = url else { return };
@@ -2089,16 +2129,19 @@ fn bouton_reponse(
     // Nom lu par les lecteurs d'écran, puisque le bouton n'a pas de texte.
     reponse.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, aide));
     let actif = reponse.hovered() || reponse.has_focus();
-    let (fond, couleur) = if ui.is_enabled() {
-        (fond.or(actif.then_some(SURVOL)), couleur)
+    let (fond, mut couleur) = if ui.is_enabled() {
+        (fond.or(actif.then_some(theme::survol())), couleur)
     } else {
-        (fond.map(|_| SURVOL), RAIL)
+        (fond.map(|_| theme::survol()), theme::rail())
     };
     if let Some(fond) = fond {
         let rayon = taille / 2.0 + if actif { 1.0 } else { 0.0 };
-        if taille >= 44.0 && flou::possible() {
+        if taille >= 44.0 && theme::aero() && ui.is_enabled() {
+            aero::orbe(ui.painter(), zone.center(), rayon, actif);
+            couleur = Color32::WHITE;
+        } else if taille >= 44.0 && flou::possible() {
             // Le grand bouton lecture : une vraie goutte, qui déforme le spectre derrière elle.
-            let teinte = if actif { fond + SURVOL } else { fond };
+            let teinte = if actif { fond + theme::survol() } else { fond };
             let goutte = Rect::from_center_size(zone.center(), Vec2::splat(rayon * 2.0));
             flou::poser(ui.painter(), goutte, flou::Verre::goutte(rayon, teinte));
         } else {
@@ -2343,7 +2386,7 @@ fn dessiner_icone(ui: &egui::Ui, icone: Icone, c: Pos2, r: f32, couleur: Color32
                     Align2::CENTER_CENTER,
                     "1",
                     titre(9.0),
-                    NOIR,
+                    theme::inverse(),
                 );
             }
         }
@@ -2625,30 +2668,35 @@ fn charger_polices(ctx: &egui::Context) {
 }
 
 fn appliquer_style(ctx: &egui::Context) {
-    ctx.set_theme(egui::Theme::Dark);
-    ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(egui::SystemTheme::Dark));
+    let (clair, systeme) = if theme::aero() {
+        (egui::Theme::Light, egui::SystemTheme::Light)
+    } else {
+        (egui::Theme::Dark, egui::SystemTheme::Dark)
+    };
+    ctx.set_theme(clair);
+    ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(systeme));
     ctx.global_style_mut(|style| {
         style.spacing.slider_rail_height = 4.0;
         style.spacing.menu_margin = Margin::same(6);
         style.interaction.selectable_labels = false;
         let v = &mut style.visuals;
-        v.override_text_color = Some(TEXTE);
+        v.override_text_color = Some(theme::texte());
         v.interact_cursor = Some(egui::CursorIcon::PointingHand);
         v.panel_fill = Color32::TRANSPARENT;
         // Les menus restent opaques, pour bien se lire.
-        v.window_fill = MENU;
+        v.window_fill = theme::menu();
         v.window_stroke = Stroke::new(1.0, filet());
         v.menu_corner_radius = CornerRadius::same(ARRONDI_MENU as u8);
         v.slider_trailing_fill = true;
         v.handle_shape = egui::style::HandleShape::Circle;
         v.selection.bg_fill = accent();
-        v.widgets.inactive.bg_fill = RAIL;
+        v.widgets.inactive.bg_fill = theme::rail();
         for etat in [
             &mut v.widgets.inactive,
             &mut v.widgets.hovered,
             &mut v.widgets.active,
         ] {
-            etat.fg_stroke = Stroke::new(1.0, TEXTE);
+            etat.fg_stroke = Stroke::new(1.0, theme::texte());
         }
     });
 }

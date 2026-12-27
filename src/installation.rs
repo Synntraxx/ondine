@@ -396,7 +396,7 @@ impl Assistant {
         });
         ui.add_space(10.0);
         let dossier = format!("Dossier : {}", self.racine.display());
-        ui.label(RichText::new(dossier).size(12.0).color(DISCRET));
+        ui.label(RichText::new(dossier).size(12.0).color(theme::discret()));
         ui.add_space(24.0);
 
         match travail {
@@ -405,7 +405,7 @@ impl Assistant {
                 ui.add_space(8.0);
                 let (zone, _) =
                     ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover());
-                ui.painter().rect_filled(zone, 3, RAIL);
+                ui.painter().rect_filled(zone, 3, theme::rail());
                 let fait = zone.with_max_x(zone.left() + zone.width() * part);
                 ui.painter().rect_filled(fait, 3, accent());
             }
@@ -585,7 +585,14 @@ impl eframe::App for Assistant {
                 .max_rect(haut.shrink2(vec2(20.0, 0.0)))
                 .layout(Layout::right_to_left(Align::Center)),
         );
-        if bouton(&mut barre, Icone::Fermer, 30.0, None, TEXTE, "Fermer") {
+        if bouton(
+            &mut barre,
+            Icone::Fermer,
+            30.0,
+            None,
+            theme::texte(),
+            "Fermer",
+        ) {
             barre.ctx().send_viewport_cmd(ViewportCommand::Close);
         }
         let logo = pos2(haut.left() + 36.0, haut.center().y);
@@ -624,14 +631,18 @@ fn progression(ui: &mut egui::Ui, etape: Etape) {
     for i in 0..4 {
         let gauche = zone.left() + i as f32 * (largeur + ESPACE);
         let trait_ = Rect::from_min_size(pos2(gauche, zone.top()), vec2(largeur, 4.0));
-        let couleur = if i <= etape as usize { accent() } else { RAIL };
+        let couleur = if i <= etape as usize {
+            accent()
+        } else {
+            theme::rail()
+        };
         ui.painter().rect_filled(trait_, 2, couleur);
     }
 }
 
 fn entete(ui: &mut egui::Ui, haut: &str, bas: &str) {
     ui.label(RichText::new(haut).font(titre(28.0)));
-    ui.label(RichText::new(bas).color(DISCRET));
+    ui.label(RichText::new(bas).color(theme::discret()));
     ui.add_space(18.0);
 }
 
@@ -641,7 +652,7 @@ fn lien(ui: &mut egui::Ui, texte: &str, adresse: &str) {
 
 fn note(ui: &mut egui::Ui, texte: &str) {
     ui.add_space(6.0);
-    ui.label(RichText::new(texte).size(12.5).color(DISCRET));
+    ui.label(RichText::new(texte).size(12.5).color(theme::discret()));
 }
 
 fn alerte(ui: &mut egui::Ui, erreur: &str) {

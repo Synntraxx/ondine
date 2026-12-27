@@ -6,9 +6,11 @@ use std::sync::atomic::{AtomicBool, AtomicU32};
 use serde::{Deserialize, Serialize};
 
 use super::*;
+use crate::aero::Decor;
 use crate::egaliseur::{self, Egalisation};
 use crate::ondes::{Forme, Place};
 use crate::raccourcis::{self, Raccourcis};
+use crate::theme::Theme;
 use crate::{maj, moteur, sorties};
 
 /// Les entrées du menu de gauche : (clé, nom).
@@ -232,6 +234,9 @@ impl Doses {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Reglages {
+    pub theme: Theme,
+    /// Le paysage derrière Ondine, en Frutiger Aero.
+    pub decor: Decor,
     pub couleur: [u8; 3],
     /// La progression, le volume et le spectre prennent la couleur de la pochette.
     pub couleur_pochette: bool,
@@ -311,6 +316,8 @@ impl Default for Reglages {
     fn default() -> Self {
         let cles = |liste: &[(&str, &str)]| liste.iter().map(|(cle, _)| cle.to_string()).collect();
         Self {
+            theme: Theme::default(),
+            decor: Decor::default(),
             couleur: COULEURS[0].1,
             couleur_pochette: true,
             boutons_pochette: true,
@@ -387,11 +394,14 @@ pub fn teinter(couleur: Color32) {
 
 fn lire_couleur(ou: &AtomicU32) -> Color32 {
     let [_, r, v, b] = ou.load(Ordering::Relaxed).to_be_bytes();
-    Color32::from_rgb(r, v, b)
+    theme::lisible(Color32::from_rgb(r, v, b))
 }
 
 /// Couleur lisible posée sur la couleur principale.
 pub fn sur_accent() -> Color32 {
+    if theme::aero() {
+        return Color32::WHITE;
+    }
     let [r, v, b, _] = accent().to_array().map(f32::from);
     if r * 0.299 + v * 0.587 + b * 0.114 > 110.0 {
         NOIR
@@ -407,7 +417,7 @@ pub fn leger() -> bool {
 /// Couleur des traits fins, invisible si les bordures sont cachées.
 pub fn filet() -> Color32 {
     if BORDURES.load(Ordering::Relaxed) {
-        FILET
+        theme::filet()
     } else {
         Color32::TRANSPARENT
     }
@@ -488,6 +498,7 @@ fn retenir(reglages: Reglages) {
     if COULEUR.swap(nouvelle, Ordering::Relaxed) != nouvelle {
         AFFICHEE.store(nouvelle, Ordering::Relaxed);
     }
+    theme::choisir(reglages.theme);
     LEGER.store(reglages.leger, Ordering::Relaxed);
     BORDURES.store(reglages.bordures, Ordering::Relaxed);
     *ACTUELS.write().unwrap() = Some(Arc::new(reglages));
@@ -630,7 +641,7 @@ pub fn page(ui: &mut egui::Ui, etat: &Etat, recherches: &[String], actions: &mut
                     son(ui, &mut r, etat, actions);
                     bloc(ui, "Multi-sortie", |ui| {
                         let texte = "La musique sort sur Windows, et sur ce que tu coches.";
-                        let texte = RichText::new(texte).size(12.5).color(DISCRET);
+                        let texte = RichText::new(texte).size(12.5).color(theme::discret());
                         outils_sorties(ui, &mut r, texte);
                         choix_sorties(ui, &mut r);
                     });
@@ -647,7 +658,8 @@ pub fn page(ui: &mut egui::Ui, etat: &Etat, recherches: &[String], actions: &mut
     }
     if r != *avant {
         let police = r.police != avant.police;
-        let style = r.couleur != avant.couleur || r.bordures != avant.bordures;
+        let style =
+            r.couleur != avant.couleur || r.bordures != avant.bordures || r.theme != avant.theme;
         let touches = r.raccourcis != avant.raccourcis;
         retenir(r);
         if touches {
@@ -671,6 +683,18 @@ fn apparence(ui: &mut egui::Ui, r: &mut Reglages) {
             "Le mode ultra léger est allumé : le fond reste uni et les pochettes sont cachées.",
         );
     }
+    bloc(ui, "Style", |ui| {
+        tuiles(
+            ui,
+            &mut r.theme,
+            &[
+                (Theme::Verre, "Verre liquide"),
+                (Theme::Aero, "Frutiger Aero"),
+            ],
+            apercu_theme,
+        );
+    });
+    let aero = r.theme == Theme::Aero;
     bloc(ui, "Couleur", |ui| {
         couleurs(ui, r);
         option(
@@ -687,6 +711,19 @@ fn apparence(ui: &mut egui::Ui, r: &mut Reglages) {
         );
     });
     bloc(ui, "Fond", |ui| {
+        if aero {
+            tuiles(
+                ui,
+                &mut r.decor,
+                &[
+                    (Decor::Prairie, "Prairie"),
+                    (Decor::Ocean, "Océan"),
+                    (Decor::Aurore, "Aurore"),
+                ],
+                aero::apercu,
+            );
+            return;
+        }
         tuiles(
             ui,
             &mut r.fond,
@@ -707,7 +744,7 @@ fn apparence(ui: &mut egui::Ui, r: &mut Reglages) {
             &mut r.transparence,
         );
     });
-    bloc(ui, "Verre liquide", |ui| {
+    bloc(ui, if aero { "Verre" } else { "Verre liquide" }, |ui| {
         if r.leger {
             aide(ui, "Pas de verre en mode ultra léger.");
         }
@@ -759,7 +796,11 @@ fn apparence(ui: &mut egui::Ui, r: &mut Reglages) {
         option(
             ui,
             "Animations",
-            "La pochette vole vers les titres aimés ou la playlist quand tu l'ajoutes.",
+            if aero {
+                "Les bulles montent, et la pochette vole vers la playlist quand tu l'ajoutes."
+            } else {
+                "La pochette vole vers les titres aimés ou la playlist quand tu l'ajoutes."
+            },
             &mut r.animations,
         );
         option(
@@ -1004,11 +1045,11 @@ fn courbe(ui: &mut egui::Ui, gains: &mut [f32; 6]) {
     let petite = FontId::proportional(12.0);
     for gain in [LIMITE, 0.0, -LIMITE] {
         let y = hauteur(gain);
-        let trait_ = Stroke::new(1.0, RAIL.gamma_multiply(0.5));
+        let trait_ = Stroke::new(1.0, theme::rail().gamma_multiply(0.5));
         ui.painter().hline(trace.x_range().expand(20.0), y, trait_);
         let texte = format!("{gain:+.0} dB").replace("+0", "0");
         let ou = pos2(zone.left() + 14.0, y);
-        ecrire(ui, ou, Align::Min, &texte, petite.clone(), DISCRET);
+        ecrire(ui, ou, Align::Min, &texte, petite.clone(), theme::discret());
     }
     let pas = trace.width() / (BANDES.len() - 1) as f32;
     let mut allumees = [false; 6];
@@ -1044,13 +1085,16 @@ fn courbe(ui: &mut egui::Ui, gains: &mut [f32; 6]) {
         ui.painter().vline(
             x,
             trace.y_range(),
-            Stroke::new(1.0, RAIL.gamma_multiply(0.5)),
+            Stroke::new(1.0, theme::rail().gamma_multiply(0.5)),
         );
         let bas = pos2(x, zone.bottom() - 18.0);
         let (texte, couleur) = if allumees[i] {
-            (format!("{:+.1} dB", gains[i]).replace('.', ","), TEXTE)
+            (
+                format!("{:+.1} dB", gains[i]).replace('.', ","),
+                theme::texte(),
+            )
         } else {
-            (nom.to_string(), DISCRET)
+            (nom.to_string(), theme::discret())
         };
         ecrire(ui, bas, Align::Center, &texte, petite.clone(), couleur);
     }
@@ -1131,19 +1175,19 @@ fn onglet(ui: &mut egui::Ui, largeur: f32, icone: Icone, nom: &str, choisi: bool
     let police = titre(14.0);
     let texte = ui
         .painter()
-        .layout_no_wrap(nom.into(), police.clone(), TEXTE);
+        .layout_no_wrap(nom.into(), police.clone(), theme::texte());
     let (zone, reponse) = ui.allocate_exact_size(vec2(largeur, 42.0), Sense::click());
     let reponse = reponse.on_hover_cursor(egui::CursorIcon::PointingHand);
     reponse.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, choisi, nom));
     let (fond, couleur) = if choisi {
         (accent(), sur_accent())
     } else {
-        (SURVOL, TEXTE)
+        (theme::survol(), theme::texte())
     };
     let rayon = zone.height() / 2.0;
     vitre::poser(ui.painter(), zone, rayon, fond, 1.0);
     if !choisi && (reponse.hovered() || reponse.has_focus()) {
-        ui.painter().rect_filled(zone, rayon, SURVOL);
+        ui.painter().rect_filled(zone, rayon, theme::survol());
     }
     // L'icône et le nom, centrés ensemble.
     let milieu = zone.center().y;
@@ -1190,19 +1234,22 @@ fn tuiles<T: Copy + PartialEq>(
                 egui::WidgetInfo::selected(egui::Role::RadioButton, true, choisi, *nom)
             });
             let image = zone.with_max_y(zone.top() + 86.0);
-            ui.painter()
-                .rect_filled(image, 10, Color32::from_rgb(20, 19, 22));
+            ui.painter().rect_filled(image, 10, theme::apercu());
             apercu(ui, image, *possible);
             let tour = if choisi {
                 Stroke::new(2.0, accent())
             } else if reponse.hovered() || reponse.has_focus() {
-                Stroke::new(1.5, DISCRET)
+                Stroke::new(1.5, theme::discret())
             } else {
-                Stroke::new(1.0, RAIL)
+                Stroke::new(1.0, theme::rail())
             };
             ui.painter()
                 .rect_stroke(image, 10, tour, egui::StrokeKind::Inside);
-            let couleur = if choisi { TEXTE } else { DISCRET };
+            let couleur = if choisi {
+                theme::texte()
+            } else {
+                theme::discret()
+            };
             let place = pos2(zone.center().x, zone.bottom() - 13.0);
             ecrire(ui, place, Align::Center, nom, titre(13.0), couleur);
             if reponse.clicked() {
@@ -1218,7 +1265,7 @@ fn apercu_lecteur(ui: &egui::Ui, zone: Rect, style: StyleLecteur) {
     let dessin = ui.painter();
     let ligne = |x: f32, y: f32, l: f32| {
         let place = Rect::from_min_size(zone.min + vec2(x, y), vec2(l, 4.0));
-        dessin.rect_filled(place, 2, SURVOL);
+        dessin.rect_filled(place, 2, theme::survol());
     };
     for i in 0..3 {
         ligne(12.0, 14.0 + i as f32 * 11.0, 22.0);
@@ -1241,14 +1288,14 @@ fn apercu_lecteur(ui: &egui::Ui, zone: Rect, style: StyleLecteur) {
         };
         (bas, coins)
     };
-    dessin.rect_filled(barre, arrondi, RAIL);
+    dessin.rect_filled(barre, arrondi, theme::rail());
     let image = pos2(barre.left() + 12.0, barre.center().y);
     let image = Rect::from_center_size(image, Vec2::splat(haut * 0.5));
-    dessin.rect_filled(image, 2, DISCRET);
+    dessin.rect_filled(image, 2, theme::discret());
     let milieu = barre.center() - vec2(0.0, if style.centre() { 4.0 } else { 0.0 });
-    dessin.circle_filled(milieu, 4.0, TEXTE);
+    dessin.circle_filled(milieu, 4.0, theme::texte());
     for cote in [-10.0, 10.0] {
-        dessin.circle_filled(milieu + vec2(cote, 0.0), 1.8, DISCRET);
+        dessin.circle_filled(milieu + vec2(cote, 0.0), 1.8, theme::discret());
     }
     let (gauche, droite, y) = if style.centre() {
         (milieu.x - 26.0, milieu.x + 26.0, barre.bottom() - 6.0)
@@ -1258,8 +1305,44 @@ fn apercu_lecteur(ui: &egui::Ui, zone: Rect, style: StyleLecteur) {
         (barre.left(), barre.right(), barre.top())
     };
     let trait_ = |a: f32, b: f32, couleur| dessin.hline(a..=b, y, Stroke::new(2.0, couleur));
-    trait_(gauche, droite, DISCRET.gamma_multiply(0.5));
+    trait_(gauche, droite, theme::discret().gamma_multiply(0.5));
     trait_(gauche, egui::lerp(gauche..=droite, 0.45), accent());
+}
+
+/// Une petite Ondine dans ce style, quel que soit celui qui est affiché.
+fn apercu_theme(ui: &egui::Ui, zone: Rect, theme: Theme) {
+    let dessin = ui.painter();
+    let plaque =
+        |x: f32, y: f32, l: f32, h: f32| Rect::from_min_size(zone.min + vec2(x, y), vec2(l, h));
+    let places = [
+        plaque(10.0, 10.0, 30.0, 48.0),
+        plaque(45.0, 10.0, 93.0, 48.0),
+        plaque(10.0, 63.0, 128.0, 14.0),
+    ];
+    let bille = places[2].center();
+    if theme == Theme::Aero {
+        aero::apercu(ui, zone, Decor::Prairie);
+        for place in places {
+            dessin.rect_filled(place, 4, Color32::from_white_alpha(170));
+            let haut = place.with_max_y(place.top() + place.height().min(20.0) / 2.0);
+            dessin.rect_filled(haut, 4, Color32::from_white_alpha(120));
+            let bord = Stroke::new(1.0, Color32::from_rgb(120, 180, 215));
+            dessin.rect_stroke(place, 4, bord, egui::StrokeKind::Inside);
+        }
+        dessin.circle_filled(bille, 6.0, Color32::from_rgb(18, 116, 190));
+        dessin.circle_filled(bille - vec2(0.0, 2.0), 3.6, Color32::from_white_alpha(120));
+        return;
+    }
+    let [a, b, c, d] = [(92, 52, 78), (44, 62, 104), (22, 26, 40), (38, 74, 66)]
+        .map(|(r, v, b)| Color32::from_rgb(r, v, b));
+    dessin.rect_filled(zone, 10, Color32::from_rgb(20, 19, 22));
+    verre::quatre_coins(dessin, zone.shrink(3.0), [a, b, c, d]);
+    for place in places {
+        dessin.rect_filled(place, 6, Color32::from_white_alpha(22));
+        let bord = Stroke::new(1.0, Color32::from_white_alpha(70));
+        dessin.rect_stroke(place, 6, bord, egui::StrokeKind::Inside);
+    }
+    dessin.circle_filled(bille, 5.0, Color32::from_white_alpha(150));
 }
 
 fn apercu_fond(ui: &egui::Ui, zone: Rect, style: StyleFond) {
@@ -1286,12 +1369,12 @@ fn apercu_fond(ui: &egui::Ui, zone: Rect, style: StyleFond) {
     for i in 0..3 {
         let place = zone.min + vec2(16.0, 24.0 + i as f32 * 14.0);
         let place = Rect::from_min_size(place, vec2(70.0 - i as f32 * 14.0, 5.0));
-        ui.painter().rect_filled(place, 2, RAIL);
+        ui.painter().rect_filled(place, 2, theme::rail());
     }
 }
 
 fn aide(ui: &mut egui::Ui, texte: &str) {
-    ui.label(RichText::new(texte).size(12.5).color(DISCRET));
+    ui.label(RichText::new(texte).size(12.5).color(theme::discret()));
     ui.add_space(2.0);
 }
 
@@ -1344,14 +1427,21 @@ fn ligne_curseur_de(
             Align::Min,
             nom,
             police.clone(),
-            TEXTE,
+            theme::texte(),
         );
         ui.spacing_mut().slider_width = (ui.available_width() - 70.0).clamp(80.0, 260.0);
         curseur(ui, valeur, plage, true, accent());
         if !unite.is_empty() {
             let (place, _) = ui.allocate_exact_size(vec2(54.0, 24.0), Sense::hover());
             let texte = format!("{valeur:.0} {unite}");
-            ecrire(ui, place.left_center(), Align::Min, &texte, police, DISCRET);
+            ecrire(
+                ui,
+                place.left_center(),
+                Align::Min,
+                &texte,
+                police,
+                theme::discret(),
+            );
         }
     });
 }
@@ -1412,7 +1502,14 @@ fn outils_sorties(ui: &mut egui::Ui, r: &mut Reglages, texte: RichText) {
         ui.ctx().request_repaint_after(IMAGE);
     }
     let icone = Icone::Actualiser(angle);
-    if bouton(&mut ui, icone, 30.0, None, DISCRET, "Actualiser la liste") {
+    if bouton(
+        &mut ui,
+        icone,
+        30.0,
+        None,
+        theme::discret(),
+        "Actualiser la liste",
+    ) {
         sorties::actualiser();
         ui.data_mut(|d| d.insert_temp(cle, maintenant));
         ui.ctx().request_repaint();
@@ -1420,7 +1517,7 @@ fn outils_sorties(ui: &mut egui::Ui, r: &mut Reglages, texte: RichText) {
     let (couleur, aide) = if r.favorites_seules {
         (accent(), "Montrer tous les appareils")
     } else {
-        (DISCRET, "Seulement les favoris")
+        (theme::discret(), "Seulement les favoris")
     };
     let icone = Icone::Etoile(r.favorites_seules);
     if bouton(&mut ui, icone, 30.0, None, couleur, aide) {
@@ -1560,7 +1657,8 @@ fn ligne_appareil(ui: &mut egui::Ui, nom: &str, choisi: bool, favori: bool) -> (
     let reponse = reponse.on_hover_cursor(egui::CursorIcon::PointingHand);
     reponse.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, choisi, nom));
     if choisi || reponse.contains_pointer() || reponse.has_focus() {
-        ui.painter().rect_filled(zone, ARRONDI_BOUTON, SURVOL);
+        ui.painter()
+            .rect_filled(zone, ARRONDI_BOUTON, theme::survol());
     }
     let milieu = pos2(zone.left() + 20.0, zone.center().y);
     let case = Rect::from_center_size(milieu, Vec2::splat(17.0));
@@ -1568,7 +1666,7 @@ fn ligne_appareil(ui: &mut egui::Ui, nom: &str, choisi: bool, favori: bool) -> (
         ui.painter().rect_filled(case, 5, accent());
         dessiner_icone(ui, Icone::Coche(true), milieu, 5.0, sur_accent());
     } else {
-        let tour = Stroke::new(1.7, DISCRET);
+        let tour = Stroke::new(1.7, theme::discret());
         ui.painter()
             .rect_stroke(case, 5, tour, egui::StrokeKind::Inside);
     }
@@ -1580,7 +1678,7 @@ fn ligne_appareil(ui: &mut egui::Ui, nom: &str, choisi: bool, favori: bool) -> (
     let (couleur, aide) = if favori {
         (accent(), "Retirer des favoris")
     } else {
-        (DISCRET, "Mettre en favori")
+        (theme::discret(), "Mettre en favori")
     };
     let etoile = bouton(
         &mut enfant,
@@ -1592,7 +1690,7 @@ fn ligne_appareil(ui: &mut egui::Ui, nom: &str, choisi: bool, favori: bool) -> (
     );
     // La ligne du haut de `deux_lignes`, descendue au milieu : elle sait couper un nom trop long.
     let texte = Rect::from_min_max(zone.min + vec2(40.0, 0.0), zone.max - vec2(40.0, 0.0));
-    deux_lignes(ui, texte.translate(vec2(0.0, 9.0)), nom, "", TEXTE);
+    deux_lignes(ui, texte.translate(vec2(0.0, 9.0)), nom, "", theme::texte());
     (reponse.clicked(), etoile)
 }
 
@@ -1630,12 +1728,14 @@ fn lignes_recherches(ui: &mut egui::Ui, recherches: &[String], actions: &mut Act
         let (zone, reponse) = ui.allocate_exact_size(taille, Sense::click());
         let reponse = reponse.on_hover_cursor(egui::CursorIcon::PointingHand);
         reponse.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, texte));
-        ui.painter().rect_filled(zone, ARRONDI_BOUTON, SURVOL);
+        ui.painter()
+            .rect_filled(zone, ARRONDI_BOUTON, theme::survol());
         if reponse.contains_pointer() || reponse.has_focus() {
-            ui.painter().rect_filled(zone, ARRONDI_BOUTON, SURVOL);
+            ui.painter()
+                .rect_filled(zone, ARRONDI_BOUTON, theme::survol());
         }
         let loupe = pos2(zone.left() + 18.0, zone.center().y);
-        dessiner_icone(ui, Icone::Loupe, loupe, 6.0, DISCRET);
+        dessiner_icone(ui, Icone::Loupe, loupe, 6.0, theme::discret());
         let place = zone.with_min_x(zone.left() + 36.0);
         let mut dedans = ui.new_child(
             UiBuilder::new()
@@ -1643,7 +1743,14 @@ fn lignes_recherches(ui: &mut egui::Ui, recherches: &[String], actions: &mut Act
                 .max_rect(place.with_max_x(zone.right() - 6.0))
                 .layout(Layout::right_to_left(Align::Center)),
         );
-        let croix = bouton(&mut dedans, Icone::Fermer, 26.0, None, DISCRET, "Oublier");
+        let croix = bouton(
+            &mut dedans,
+            Icone::Fermer,
+            26.0,
+            None,
+            theme::discret(),
+            "Oublier",
+        );
         dedans.with_layout(Layout::left_to_right(Align::Center), |ui| {
             let nom = RichText::new(texte).font(titre(13.5));
             ui.add(Label::new(nom).truncate().sense(Sense::hover()));
@@ -1675,7 +1782,7 @@ fn couleurs(ui: &mut egui::Ui, r: &mut Reglages) {
             }
         }
         ui.add_space(6.0);
-        ui.label(RichText::new("La tienne :").color(DISCRET));
+        ui.label(RichText::new("La tienne :").color(theme::discret()));
         ui.color_edit_button_srgb(&mut r.couleur);
     });
     ui.add_space(4.0);
@@ -1689,7 +1796,7 @@ pub fn option(ui: &mut egui::Ui, nom: &str, aide: &str, valeur: &mut bool) {
     let explication = ui.painter().layout(
         aide.to_string(),
         petite.clone(),
-        DISCRET,
+        theme::discret(),
         (largeur - 64.0).max(80.0),
     );
     let taille = vec2(largeur, 36.0 + explication.size().y);
@@ -1700,12 +1807,12 @@ pub fn option(ui: &mut egui::Ui, nom: &str, aide: &str, valeur: &mut bool) {
         *valeur = !*valeur;
     }
     let haut = zone.left_top() + vec2(0.0, 17.0);
-    ecrire(ui, haut, Align::Min, nom, titre(14.0), TEXTE);
+    ecrire(ui, haut, Align::Min, nom, titre(14.0), theme::texte());
     let sous = haut + vec2(0.0, 19.0 - milieu_majuscules(ui, &petite));
-    ui.painter().galley(sous, explication, DISCRET);
+    ui.painter().galley(sous, explication, theme::discret());
     let part = ui.ctx().animate_bool(reponse.id, *valeur);
     let rail = Rect::from_center_size(pos2(zone.right() - 26.0, zone.center().y), vec2(46.0, 24.0));
-    let fond = RAIL.lerp_to_gamma(accent(), part);
+    let fond = theme::rail().lerp_to_gamma(accent(), part);
     vitre::poser(ui.painter(), rail, 12.0, fond, 0.5);
     let x = egui::lerp(rail.left() + 15.0..=rail.right() - 15.0, part);
     boule(ui.painter(), pos2(x, rail.center().y), vec2(28.0, 19.0));
@@ -1724,9 +1831,10 @@ fn ordre(
         let nom = connus.iter().find(|(c, _)| c == cle).map_or("", |c| c.1);
         let taille = vec2(ui.available_width().min(360.0), 38.0);
         let (zone, _) = ui.allocate_exact_size(taille, Sense::hover());
-        ui.painter().rect_filled(zone, ARRONDI_BOUTON, SURVOL);
+        ui.painter()
+            .rect_filled(zone, ARRONDI_BOUTON, theme::survol());
         let cache = caches.contains(cle);
-        let couleur = if cache { RAIL } else { TEXTE };
+        let couleur = if cache { theme::rail() } else { theme::texte() };
         let place = pos2(zone.left() + 14.0, zone.center().y);
         ecrire(ui, place, Align::Min, nom, titre(13.5), couleur);
         let mut boutons = ui.new_child(
@@ -1738,7 +1846,7 @@ fn ordre(
         boutons.spacing_mut().item_spacing.x = 2.0;
         let mut fleche = |icone, possible, aide, autre: usize| {
             boutons.add_enabled_ui(possible, |ui| {
-                if bouton(ui, icone, 28.0, None, TEXTE, aide) {
+                if bouton(ui, icone, 28.0, None, theme::texte(), aide) {
                     echange = Some((i, autre));
                 }
             });
@@ -1747,7 +1855,15 @@ fn ordre(
         fleche(Icone::Haut, i > 0, "Monter", i.saturating_sub(1));
         // Les réglages restent toujours accessibles.
         let aide = if cache { "Afficher" } else { "Cacher" };
-        if cle != "reglages" && bouton(&mut boutons, Icone::Oeil(!cache), 28.0, None, DISCRET, aide)
+        if cle != "reglages"
+            && bouton(
+                &mut boutons,
+                Icone::Oeil(!cache),
+                28.0,
+                None,
+                theme::discret(),
+                aide,
+            )
         {
             if cache {
                 caches.retain(|c| c != cle);

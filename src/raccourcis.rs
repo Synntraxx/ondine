@@ -295,7 +295,14 @@ pub fn choisir(ui: &mut egui::Ui, r: &mut Raccourcis) {
         ui.horizontal(|ui| {
             let (place, _) = ui.allocate_exact_size(vec2(150.0, 34.0), Sense::hover());
             let police = FontId::proportional(14.0);
-            ecrire(ui, place.left_center(), Align::Min, nom, police, TEXTE);
+            ecrire(
+                ui,
+                place.left_center(),
+                Align::Min,
+                nom,
+                police,
+                theme::texte(),
+            );
             let choisi = attendu == Some(i);
             let texte = if choisi {
                 "Appuie sur les touches…".into()

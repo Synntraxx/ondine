@@ -38,11 +38,11 @@ fn rangee_menu(ui: &mut egui::Ui, devant: Devant, texte: &str, sous_menu: bool) 
         });
     if ouverte || reponse.hovered() || reponse.has_focus() {
         ui.painter()
-            .rect_filled(zone, CornerRadius::same(11), SURVOL);
+            .rect_filled(zone, CornerRadius::same(11), theme::survol());
     }
     let centre = pos2(zone.left() + 20.0, zone.center().y);
     match devant {
-        Devant::Icone(icone) => dessiner_icone(ui, icone, centre, 6.5, DISCRET),
+        Devant::Icone(icone) => dessiner_icone(ui, icone, centre, 6.5, theme::discret()),
         Devant::Pochette(url) => {
             peindre_pochette(
                 ui,
@@ -54,7 +54,7 @@ fn rangee_menu(ui: &mut egui::Ui, devant: Devant, texte: &str, sous_menu: bool) 
     }
     if sous_menu {
         let fleche = pos2(zone.right() - 14.0, zone.center().y);
-        dessiner_icone(ui, Icone::Droite, fleche, 4.5, DISCRET);
+        dessiner_icone(ui, Icone::Droite, fleche, 4.5, theme::discret());
     }
     let droite = if sous_menu { 28.0 } else { 10.0 };
     let place = Rect::from_min_max(
@@ -105,7 +105,14 @@ pub fn bouton_morceau(
     donnees: &Donnees,
     actions: &mut Actions,
 ) -> bool {
-    let reponse = bouton_reponse(ui, Icone::Points, 32.0, None, DISCRET, "Plus d'options");
+    let reponse = bouton_reponse(
+        ui,
+        Icone::Points,
+        32.0,
+        None,
+        theme::discret(),
+        "Plus d'options",
+    );
     egui::Popup::menu(&reponse)
         .style(flou::style_menu)
         .show(|ui| contenu_morceau(ui, morceau, playlist, donnees, actions))
@@ -198,7 +205,7 @@ fn choisir_playlist(
         .filter(|p| donnees.modifiable(p))
         .collect();
     if playlists.is_empty() {
-        ui.label(RichText::new("Aucune playlist à toi pour l'instant.").color(DISCRET));
+        ui.label(RichText::new("Aucune playlist à toi pour l'instant.").color(theme::discret()));
         return;
     }
     let pas = HAUTEUR_ENTREE + ui.spacing().item_spacing.y;

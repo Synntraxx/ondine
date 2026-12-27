@@ -79,7 +79,14 @@ pub fn dessiner(ctx: &egui::Context, maj_plus_tard: &mut bool, actions: &mut Act
         plaque(ctx, ("notif", i), zone, |ui| {
             dessiner_icone(ui, notif.icone, rond(zone), 7.5, accent());
             let mut croix = a_droite(ui, zone);
-            if bouton(&mut croix, Icone::Fermer, 26.0, None, DISCRET, "Fermer") {
+            if bouton(
+                &mut croix,
+                Icone::Fermer,
+                26.0,
+                None,
+                theme::discret(),
+                "Fermer",
+            ) {
                 fermee = Some(i);
             }
             textes(ui, zone, croix.min_rect().left(), &notif.haut, &notif.bas);
@@ -155,9 +162,15 @@ fn textes(ui: &mut egui::Ui, zone: Rect, fin: f32, haut: &str, bas: &str) {
     );
     if bas.is_empty() {
         // Une seule ligne : au milieu.
-        deux_lignes(ui, place.translate(vec2(0.0, 9.0)), haut, "", TEXTE);
+        deux_lignes(
+            ui,
+            place.translate(vec2(0.0, 9.0)),
+            haut,
+            "",
+            theme::texte(),
+        );
     } else {
-        deux_lignes(ui, place, haut, bas, TEXTE);
+        deux_lignes(ui, place, haut, bas, theme::texte());
     }
 }
 

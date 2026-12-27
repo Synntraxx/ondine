@@ -13,7 +13,7 @@ struct Outils {
     programme: glow::Program,
     sommets: glow::VertexArray,
     /// Emplacement des variables du programme, dans l'ordre de `VARIABLES`.
-    variables: [Option<glow::UniformLocation>; 13],
+    variables: [Option<glow::UniformLocation>; 14],
     /// Une image par taille de zone, réutilisée : en recréer à chaque fois coûte très cher.
     images: Vec<([i32; 2], glow::Texture)>,
 }
@@ -25,9 +25,9 @@ enum Preparation {
     Impossible,
 }
 
-const VARIABLES: [&str; 13] = [
+const VARIABLES: [&str; 14] = [
     "image", "taille", "utile", "echelle", "rayon", "marge", "flou", "loupe", "teinte", "eclat",
-    "ombre", "centre", "demi",
+    "ombre", "centre", "demi", "aero",
 ];
 
 static OUTILS: Mutex<Preparation> = Mutex::new(Preparation::AFaire);
@@ -55,6 +55,7 @@ uniform float loupe;   // de combien le bord tire l'image vers lui
 uniform vec4 teinte;
 uniform float eclat;
 uniform float ombre;
+uniform float aero;    // 1 : verre brillant de Frutiger Aero
 
 // Distance au bord du verre : négative dedans, positive dehors.
 float bord(vec2 p) {
@@ -90,7 +91,9 @@ void main() {
     vec4 net = lire(px, 0.0);
     float o = ombre * exp(-max(bord(p + vec2(0.0, marge * 0.3)), 0.0) / (marge * 0.4));
     o *= 1.0 - smoothstep(marge * 0.4, marge * 0.95, d);
-    vec4 dehors = vec4(net.rgb * (1.0 - o), net.a + (1.0 - net.a) * o);
+    // Sur un décor clair, une ombre noire ferait sale : elle est bleue.
+    vec3 nuit = aero > 0.5 ? vec3(0.03, 0.25, 0.45) : vec3(0.0);
+    vec4 dehors = vec4(mix(net.rgb, nuit, o), net.a + (1.0 - net.a) * o);
     if (d > 1.0) { couleur = dehors; return; }
 
     vec2 n = vec2(bord(p + vec2(1.0, 0.0)) - bord(p - vec2(1.0, 0.0)),
@@ -109,6 +112,22 @@ void main() {
     float gris = dot(c.rgb, vec3(0.299, 0.587, 0.114));
     c.rgb = mix(vec3(gris), c.rgb, 1.25);
     c = vec4(c.rgb * (1.0 - teinte.a) + teinte.rgb * teinte.a, c.a + (1.0 - c.a) * teinte.a);
+
+    if (aero > 0.5) {
+        // Un reflet en haut, coupé net sur les petites plaques et fondu sur les grandes.
+        bool petite = demi.y < 62.0 * echelle;
+        float h = (demi.y - p.y) / (petite ? demi.y * 0.96 : 64.0 * echelle);
+        float reflet = h < 1.0 ? (petite ? mix(0.62, 0.20, h) : 0.60 * (1.0 - h)) : 0.0;
+        float basse = petite ? 0.28 * smoothstep(1.0, 2.0, h) : 0.0;
+        float clair = smoothstep(-2.6 * echelle, -1.8 * echelle, d) * 0.55;
+        float b = clamp((reflet + basse + clair) * min(eclat, 1.0), 0.0, 1.0);
+        c.rgb = mix(c.rgb, vec3(1.0), b);
+        // Un trait bleu autour : sur un fond clair, un bord blanc ne se verrait pas.
+        float tour = smoothstep(-1.5 * echelle, -0.9 * echelle, d);
+        c.rgb = mix(c.rgb, vec3(0.11, 0.42, 0.66), tour * 0.55);
+        couleur = clamp(mix(dehors, c, 1.0 - smoothstep(-0.7, 0.7, d)), 0.0, 1.0);
+        return;
+    }
 
     // La lumière vient d'en haut à gauche ; le bord opposé la renvoie.
     float face = dot(n, normalize(vec2(-0.55, 0.83)));
@@ -165,19 +184,26 @@ impl Verre {
             rayon,
             flou: 3.2,
             loupe: 30.0,
-            teinte: Color32::from_black_alpha(82),
+            teinte: if theme::aero() {
+                Color32::from_white_alpha(150)
+            } else {
+                Color32::from_black_alpha(82)
+            },
             eclat: 1.0,
-            ombre: 0.42,
+            ombre: if theme::aero() { 0.26 } else { 0.42 },
             marge: 16.0,
-            secours: MENU,
+            secours: theme::menu(),
         }
     }
 
     /// Menus : plus sombre, car ils passent devant n'importe quoi.
     pub fn menu() -> Self {
         let r = reglages::actuels();
+        let force = if theme::aero() { 0.84 } else { 0.62 };
         let verre = Self {
-            teinte: MENU.lerp_to_gamma(accent(), 0.10).gamma_multiply(0.62),
+            teinte: theme::menu()
+                .lerp_to_gamma(accent(), 0.10)
+                .gamma_multiply(force),
             flou: 5.0,
             ..Self::panneau(ARRONDI_MENU)
         };
@@ -194,7 +220,7 @@ impl Verre {
             eclat: 1.25,
             ombre: 0.35,
             marge: 7.0,
-            secours: TEXTE,
+            secours: theme::texte(),
         }
         .doser(100.0, reglages::actuels().ombres.boutons)
     }
@@ -352,6 +378,7 @@ fn dessiner(
             .to_srgba_unmultiplied()
             .map(|c| f32::from(c) / 255.0);
         gl.uniform_4_f32(v[8].as_ref(), r, g, b, a);
+        gl.uniform_1_f32(v[13].as_ref(), f32::from(u8::from(theme::aero())));
         // On remplace les pixels au lieu de les mélanger : la transparence est déjà comprise.
         gl.disable(glow::BLEND);
         gl.draw_arrays(glow::TRIANGLES, 0, 3);

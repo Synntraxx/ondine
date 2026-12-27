@@ -31,6 +31,7 @@
 - **Les raccourcis clavier** : ils marchent depuis n'importe quelle application.
 - **Un spectre animé** qui suit vraiment le son.
 - **Le verre liquide** : lecteur, menus et boutons laissent voir ce qui passe dessous.
+- **Frutiger Aero** : un deuxième style, clair et brillant, avec trois décors et des bulles.
 - **Ton style** : couleur, fond, police, cinq barres de lecture, forme du spectre, colonnes à réduire.
 - **La barre des tâches** : précédent, pause et suivant sous la miniature d'Ondine.
 - **Les économies** : Ondine arrête de dessiner quand on ne la voit pas, et un mode ultra léger existe.
@@ -42,6 +43,10 @@
 | ![Vue plein écran avec le spectre](captures/lecture.png) | ![Réglages : choix du style de la barre de lecture](captures/reglages.png) |
 | **Recherche** | **Multi-sortie** |
 | ![Derniers titres lancés et derniers mots cherchés](captures/recherche.png) | ![Choix des appareils, de leur volume et de leur retard](captures/double.png) |
+
+**Style Frutiger Aero** (Réglages > Apparence)
+
+<img src="captures/aero.png" width="850" alt="Accueil d'Ondine en style Frutiger Aero : ciel, herbe, bulles et panneaux brillants">
 
 **Lecteur flottant et colonnes réduites**
 

@@ -96,7 +96,7 @@ fn activer(cc: &eframe::CreationContext<'_>) -> bool {
 
 /// Voit-on ce qu'il y a derrière la fenêtre ?
 fn transparente() -> bool {
-    !reglages::leger() && reglages::actuels().transparence
+    !reglages::leger() && !theme::aero() && reglages::actuels().transparence
 }
 
 /// Allume ou éteint le flou de Windows. Faux s'il refuse.
@@ -137,6 +137,9 @@ pub struct Fond {
     leger: bool,
     /// Barres de la couleur principale, au lieu de celle de la pochette.
     fixe: bool,
+    /// L'horloge des bulles : elle n'avance que lorsqu'on redessine, sans jamais sauter.
+    bulles: f32,
+    aero: bool,
 }
 
 impl Fond {
@@ -152,12 +155,14 @@ impl Fond {
             transparente: transparente(),
             leger: reglages::leger(),
             fixe: false,
+            bulles: 0.0,
+            aero: theme::aero(),
         }
     }
 
     /// Les menus prennent un peu de la couleur de la pochette, comme le reste.
     fn teinter_menus(&mut self, ctx: &egui::Context) {
-        let couleur = MENU.lerp_to_gamma(self.couleur(), 0.09);
+        let couleur = theme::menu().lerp_to_gamma(self.couleur(), 0.09);
         if self.teinte_menus != couleur {
             self.teinte_menus = couleur;
             ctx.global_style_mut(|style| {
@@ -176,7 +181,7 @@ impl Fond {
         if self.fixe {
             reglages::principale()
         } else {
-            self.couleur_pochette()
+            theme::lisible(self.couleur_pochette())
         }
     }
 
@@ -199,6 +204,12 @@ impl Fond {
                 images::vider();
             }
         }
+        if self.aero != theme::aero() {
+            self.aero = theme::aero();
+            if !self.aero {
+                aero::oublier();
+            }
+        }
         let transparente = transparente();
         if transparente != self.transparente {
             self.transparente = transparente;
@@ -213,7 +224,7 @@ impl Fond {
         });
         // Pas d'image floue à préparer ni à garder si rien n'en dépend.
         let inutile = leger
-            || (options.fond == StyleFond::Uni
+            || ((options.fond == StyleFond::Uni || self.aero)
                 && !options.couleur_pochette
                 && !options.boutons_pochette);
         let pochette = pochette.filter(|_| !inutile);
@@ -225,7 +236,9 @@ impl Fond {
         let dessin = ui.painter();
         // Sans le flou de Windows, un fond opaque : sinon le texte serait illisible.
         let base = if self.verre && transparente { 70 } else { 255 };
-        dessin.rect_filled(zone, 0, Color32::from_rgba_unmultiplied(12, 11, 13, base));
+        let sombre = Color32::from_rgba_unmultiplied(12, 11, 13, base);
+        let uni = if self.aero { theme::apercu() } else { sombre };
+        dessin.rect_filled(zone, 0, uni);
 
         if let Some(url) = pochette
             && let Some((texture, couleur)) = images::obtenir_floue(ui.ctx(), url)
@@ -239,6 +252,19 @@ impl Fond {
         let avance = self.avance();
         if avance < 1.0 {
             ui.ctx().request_repaint_after(IMAGE);
+        }
+        if self.aero {
+            if !leger {
+                if options.animations {
+                    self.bulles += ui.input(|i| i.stable_dt).min(0.05);
+                }
+                aero::dessiner(dessin, zone, options.decor, self.bulles);
+            }
+            if let Some(barre) = lecteur {
+                let verre = Color32::from_white_alpha(185);
+                vitre::poser(dessin, barre, 0.0, verre, 1.0);
+            }
+            return;
         }
         let force = options.fond_force / 100.0;
         match (options.fond, self.actuelle) {

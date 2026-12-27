@@ -275,9 +275,9 @@ fn barre(ui: &egui::Ui, id: Id, suivi: &mut Suivi, rail: Rect, page: f32, maximu
     }
     let actif = reponse.hovered() || reponse.is_pointer_button_down_on();
     let (largeur, couleur, eclat) = if actif {
-        (9.0, DISCRET, 1.0)
+        (9.0, theme::discret(), 1.0)
     } else {
-        (6.0, RAIL, 0.7)
+        (6.0, theme::rail(), 0.7)
     };
     let fine = |haut: f32, bas: f32| {
         Rect::from_x_y_ranges(
@@ -286,7 +286,11 @@ fn barre(ui: &egui::Ui, id: Id, suivi: &mut Suivi, rail: Rect, page: f32, maximu
         )
     };
     let dessin = ui.painter();
-    dessin.rect_filled(fine(rail.top(), rail.bottom()), largeur / 2.0, SURVOL);
+    dessin.rect_filled(
+        fine(rail.top(), rail.bottom()),
+        largeur / 2.0,
+        theme::survol(),
+    );
     let haut = sommet(suivi.position);
     vitre::poser(
         dessin,
@@ -342,7 +346,7 @@ fn dessiner_fleches(
             if !possibles[i] {
                 enfant.disable();
             }
-            if bouton(&mut enfant, icone, FLECHE, None, TEXTE, aide) {
+            if bouton(&mut enfant, icone, FLECHE, None, theme::texte(), aide) {
                 let pas = saut * if i == 0 { -1.0 } else { 1.0 };
                 suivi.cible = Some((depart + pas).clamp(0.0, maximum));
                 ui.ctx().request_repaint();

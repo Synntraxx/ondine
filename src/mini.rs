@@ -111,7 +111,7 @@ impl Ondine {
             let milieu = Rect::from_center_size(pos2(0.5, 0.5), vec2(1.0, part));
             Image::from_texture((texture, fenetre.size()))
                 .uv(milieu)
-                .tint(Color32::from_gray(190))
+                .tint(Color32::from_gray(if theme::aero() { 255 } else { 190 }))
                 .paint_at(ui, fenetre);
         }
         let zone = fenetre.shrink(8.0);
@@ -126,8 +126,8 @@ impl Ondine {
             pos2(zone.right() - 46.0, image.top() + 38.0),
         );
         match morceau {
-            Some(m) => deux_lignes(ui, textes, &m.titre, &m.artistes, TEXTE),
-            None => deux_lignes(ui, textes, "Rien en lecture", "", DISCRET),
+            Some(m) => deux_lignes(ui, textes, &m.titre, &m.artistes, theme::texte()),
+            None => deux_lignes(ui, textes, "Rien en lecture", "", theme::discret()),
         }
         let mettre = |ui: &mut egui::Ui, x: f32, y: f32, cote: f32| {
             let place = Rect::from_center_size(pos2(x, y), Vec2::splat(cote));
@@ -135,7 +135,14 @@ impl Ondine {
         };
         let mut coin = mettre(ui, zone.right() - 24.0, zone.top() + 26.0, 30.0);
         let aide = "Retrouver la grande fenêtre";
-        if bouton(&mut coin, Icone::PleinEcran, 30.0, None, TEXTE, aide) {
+        if bouton(
+            &mut coin,
+            Icone::PleinEcran,
+            30.0,
+            None,
+            theme::texte(),
+            aide,
+        ) {
             self.basculer_mini(ui.ctx());
         }
 
@@ -153,7 +160,7 @@ impl Ondine {
                 "skip_prev",
                 "Morceau précédent",
             ),
-            (icone, 44.0, Some(GOUTTE), commande, aide),
+            (icone, 44.0, Some(theme::goutte()), commande, aide),
             (Icone::Suivant, 34.0, None, "skip_next", "Morceau suivant"),
         ]
         .into_iter()
@@ -161,7 +168,7 @@ impl Ondine {
         {
             let mut place = mettre(ui, gauche + 17.0 + i as f32 * 50.0, y, cote);
             place.add_enabled_ui(morceau.is_some(), |ui| {
-                if bouton(ui, icone, cote, fond, TEXTE, aide) {
+                if bouton(ui, icone, cote, fond, theme::texte(), aide) {
                     self.client.envoyer(commande);
                 }
             });

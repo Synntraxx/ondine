@@ -34,6 +34,9 @@ impl Ondine {
     ) {
         let zone = ui.max_rect();
         let marge = (zone.width() * 0.05).max(40.0);
+        if theme::aero() {
+            aero::panneau(ui.painter(), zone.shrink(18.0));
+        }
         let bas = Rect::from_min_max(
             pos2(zone.left() + marge, zone.bottom() - 118.0),
             pos2(zone.right() - marge, zone.bottom() - 24.0),
@@ -54,7 +57,13 @@ impl Ondine {
             // Le titre passe sous la pochette, les paroles prennent toute la hauteur.
             let dessous =
                 Rect::from_min_size(pochette.left_bottom() + vec2(0.0, 12.0), vec2(cote, 48.0));
-            deux_lignes(ui, dessous, &morceau.titre, &morceau.artistes, TEXTE);
+            deux_lignes(
+                ui,
+                dessous,
+                &morceau.titre,
+                &morceau.artistes,
+                theme::texte(),
+            );
             let zone = Rect::from_x_y_ranges(
                 textes.left()..=zone.right() - marge,
                 haut.top() + 30.0..=haut.bottom() - 20.0,
@@ -72,14 +81,14 @@ impl Ondine {
             } else {
                 "En pause"
             };
-            droite.label(RichText::new(entete).size(15.0).color(DISCRET));
+            droite.label(RichText::new(entete).size(15.0).color(theme::discret()));
             droite.add_space(4.0);
             let taille = (cote * 0.105).clamp(28.0, 60.0);
             // Deux lignes au plus : un titre très long finit par « … ».
             let mut mise_en_page = egui::text::LayoutJob::simple(
                 morceau.titre.clone(),
                 titre(taille),
-                TEXTE,
+                theme::texte(),
                 textes.width(),
             );
             mise_en_page.wrap.max_rows = 2;
@@ -122,7 +131,7 @@ impl Ondine {
                 Align2::CENTER_CENTER,
                 "Rien en lecture",
                 titre(32.0),
-                TEXTE,
+                theme::texte(),
             );
         }
 
@@ -171,7 +180,7 @@ impl Ondine {
         } else {
             format!("{} / {}", minutes(position), minutes(duree))
         };
-        gauche.label(RichText::new(temps).size(14.0).color(DISCRET));
+        gauche.label(RichText::new(temps).size(14.0).color(theme::discret()));
         if let Some(morceau) = &etat.morceau
             && donnees.connexion == Connexion::Connecte
         {
@@ -190,11 +199,22 @@ impl Ondine {
                 .layout(Layout::right_to_left(Align::Center)),
         );
         let aide = "Quitter le plein écran (Échap)";
-        if bouton(&mut droite, Icone::QuitterEcran, 34.0, None, TEXTE, aide) {
+        if bouton(
+            &mut droite,
+            Icone::QuitterEcran,
+            34.0,
+            None,
+            theme::texte(),
+            aide,
+        ) {
             self.basculer_plein_ecran(droite.ctx());
         }
         droite.add_space(6.0);
-        let couleur = if self.paroles_plein { accent() } else { TEXTE };
+        let couleur = if self.paroles_plein {
+            accent()
+        } else {
+            theme::texte()
+        };
         if bouton(&mut droite, Icone::Micro, 34.0, None, couleur, "Paroles") {
             self.paroles_plein = !self.paroles_plein;
         }
