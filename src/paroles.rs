@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::*;
 use crate::compte::encoder;
-use crate::infos;
+use crate::{infos, sorties};
 
 /// Une ligne et, si on le sait, le moment où elle est chantée.
 pub type Ligne = (Option<u64>, String);
@@ -297,7 +297,9 @@ fn defiler(
         })
         .collect();
     let synchro = lignes.iter().any(|(moment, _)| moment.is_some());
-    let en_cours = ligne_en_cours(lignes, position);
+    // Les paroles attendent, comme le son, l'enceinte AirPlay.
+    let entendu = position.saturating_sub(sorties::attente() as u64);
+    let en_cours = ligne_en_cours(lignes, entendu);
     let milieu = |i: usize| places[i].0 + places[i].1.size().y / 2.0;
     // La ligne chantée reste un peu au-dessus du milieu.
     let ancre = zone.height() * 0.42;

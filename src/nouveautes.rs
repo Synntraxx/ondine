@@ -7,7 +7,22 @@ const FICHIER: &str = "version";
 type Nouveaute = (Icone, &'static str, &'static str);
 
 /// Les versions, la plus récente en premier. À compléter à chaque publication.
-const VERSIONS: [(&str, &[Nouveaute]); 3] = [
+const VERSIONS: [(&str, &[Nouveaute]); 4] = [
+    (
+        "0.9.0",
+        &[
+            (
+                Icone::Sorties,
+                "HomePod et enceintes AirPlay",
+                "Elles sont dans la liste de la multi-sortie, si elles sont sur le même réseau que ton PC.",
+            ),
+            (
+                Icone::Volume(2),
+                "Le PC et l'enceinte ensemble",
+                "Le son du PC attend l'enceinte pour éviter l'écho. Tu peux aussi le couper.",
+            ),
+        ],
+    ),
     (
         "0.8.0",
         &[

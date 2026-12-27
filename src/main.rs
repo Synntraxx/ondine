@@ -3,6 +3,7 @@
 // Pas de fenêtre de terminal pour la version installée ; elle reste avec `cargo run`.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod airplay;
 mod barre_taches;
 mod compte;
 mod defilement;

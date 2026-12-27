@@ -23,6 +23,7 @@
 - **Le lecteur** : file d'attente, aléatoire, répétition, volume, vue plein écran.
 - **La recherche** retient tes derniers mots et les titres que tu as lancés depuis elle.
 - **La multi-sortie** : la même musique sur quatre appareils à la fois, chacun avec son volume.
+- **AirPlay** : un HomePod ou une autre enceinte AirPlay 2 du même réseau, directement depuis Windows.
 - **L'égaliseur** : six bandes et des modèles tout prêts, et le même volume pour tous les titres.
 - **Les paroles** : elles défilent avec la musique, aussi en plein écran.
 - **Le mini lecteur** : une petite plaque de verre, toujours devant les autres fenêtres.
@@ -127,6 +128,7 @@ cargo test
 | `src/soloist.rs` | Dialogue avec Soloist |
 | `src/spectre.rs` | Analyse du son pour le spectre |
 | `src/sorties.rs` | Multi-sortie |
+| `src/airplay.rs` | Trouver les enceintes AirPlay et leur envoyer du son |
 | `src/egaliseur.rs` | Égaliseur |
 | `src/nouveautes.rs` | Fenêtre des nouveautés après une mise à jour |
 | `src/paroles.rs` | Paroles |
@@ -152,6 +154,12 @@ Les appareils se cochent dans **Réglages > Son**, ou avec le bouton aux deux en
 est réservé par un autre logiciel, Ondine le dit. Pour l'écho, mets l'appareil le plus en retard,
 souvent un Bluetooth, en sortie de Windows, puis monte le retard des autres dans Ondine.
 
+**Mon HomePod ou mon enceinte AirPlay n'apparaît pas, ou ne joue pas.**
+Le PC et l'enceinte doivent être sur le même réseau, et l'enceinte doit connaître AirPlay 2. Dans
+l'app Maison de l'iPhone, l'accès aux enceintes doit être ouvert à toutes les personnes du même
+réseau, sans mot de passe. Le son y arrive une seconde et demie après le clic : c'est normal. Si
+un iPhone prend l'enceinte, mets la musique en pause dans Ondine puis relance-la pour la reprendre.
+
 **La discographie d'un artiste est vide.**
 Spotify limite le nombre de demandes. Ondine s'arrête d'insister et réessaie plus tard.
 
@@ -162,6 +170,10 @@ Chaque version de Soloist marche 90 jours. Mets-la à jour avec le bouton propos
 Non. Il faut un compte Premium, et Ondine n'existe que pour Windows.
 
 ## Mentions
+
+AirPlay et HomePod sont des marques d'Apple, qui n'a rien à voir avec Ondine. Le fonctionnement
+d'AirPlay a été compris grâce à [pyatv](https://github.com/postlund/pyatv) et à
+[OwnTone](https://github.com/owntone/owntone-server).
 
 Spotify est une marque de Spotify AB. L'usage de Soloist et de l'API est soumis aux
 [conditions de Spotify](https://developer.spotify.com/terms).

@@ -88,8 +88,9 @@ fn ecrire(ou: &AtomicU32, valeur: f32) {
     ou.store(valeur.to_bits(), Ordering::SeqCst);
 }
 
+/// Le son du PC doit-il passer par Ondine ? Pour le corriger, ou pour attendre une enceinte AirPlay.
 pub fn voulu() -> bool {
-    reglages::actuels().egaliseur.actif
+    reglages::actuels().egaliseur.actif || sorties::son_pc() != reglages::SonPc::Direct
 }
 
 /// Le fil du son corrigé est prêt à jouer. Sans ce signe, Soloist retrouve son volume.
@@ -287,7 +288,8 @@ impl Correction {
             sons.fill([0.0; 2]);
             return;
         }
-        self.regler(reglages::actuels().egaliseur.gains);
+        let voulus = reglages::actuels().egaliseur;
+        self.regler(if voulus.actif { voulus.gains } else { [0.0; 6] });
         for son in sons {
             *son = self.corriger(son.map(|v| v * gain));
         }

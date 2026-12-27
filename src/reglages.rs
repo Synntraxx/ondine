@@ -178,6 +178,17 @@ pub struct Sortie {
     pub retard: f32,
 }
 
+/// Le son du PC pendant qu'une enceinte AirPlay joue, avec son retard.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum SonPc {
+    /// Il attend l'enceinte.
+    #[default]
+    Cale,
+    Coupe,
+    /// Il n'attend pas : on entend un écho.
+    Direct,
+}
+
 /// Quatre avec celle de Windows : au-delà, le Bluetooth ne suit plus.
 const SORTIES_MAX: usize = 3;
 
@@ -276,6 +287,7 @@ pub struct Reglages {
     /// Appareils décochés : leur volume et leur retard reviendront avec eux.
     sorties_connues: Vec<Sortie>,
     pub favorites_seules: bool,
+    pub son_pc: SonPc,
     // L'ancienne double sortie, jusqu'à la 0.5 : reprise au démarrage, plus jamais écrite.
     #[serde(skip_serializing)]
     sortie2: String,
@@ -338,6 +350,7 @@ impl Default for Reglages {
             sorties_favorites: Vec::new(),
             sorties_connues: Vec::new(),
             favorites_seules: false,
+            son_pc: SonPc::default(),
             sortie2: String::new(),
             sortie2_nom: String::new(),
             sortie2_volume: 100.0,
@@ -413,6 +426,18 @@ pub fn sortie(id: &str) -> Option<Sortie> {
 pub fn essayer_egaliseur(egaliseur: Egalisation) {
     let mut r = (*actuels()).clone();
     r.egaliseur = egaliseur;
+    retenir(r);
+}
+
+/// Une seule sortie, ou aucune si `id` est vide.
+#[cfg(test)]
+pub fn essayer_sortie(id: &str, volume: f32) {
+    let mut r = (*actuels()).clone();
+    r.sorties.clear();
+    if !id.is_empty() {
+        cocher(&mut r, id, "essai");
+        r.sorties[0].volume = volume;
+    }
     retenir(r);
 }
 
@@ -1440,10 +1465,12 @@ fn choix_sorties(ui: &mut egui::Ui, r: &mut Reglages) {
         );
     }
     for (id, nom, branche) in lignes {
-        let affiche = if branche {
-            nom.clone()
-        } else {
-            format!("{nom} (débranché)")
+        let airplay = sorties::est_airplay(&id);
+        let affiche = match (airplay, branche) {
+            (true, true) => format!("{nom} · AirPlay"),
+            (true, false) => format!("{nom} (introuvable)"),
+            (false, true) => nom.clone(),
+            (false, false) => format!("{nom} (débranché)"),
         };
         let (clic, etoile) = ligne_appareil(ui, &affiche, cochee(r, &id), favorite(r, &id));
         if etoile {
@@ -1465,7 +1492,7 @@ fn choix_sorties(ui: &mut egui::Ui, r: &mut Reglages) {
         };
         Frame::NONE.inner_margin(decale).show(ui, |ui| {
             ui.push_id(&id, |ui| {
-                if let Some(probleme) = sorties::probleme(&id).filter(|_| branche) {
+                if let Some(probleme) = sorties::probleme(&id).filter(|_| branche || airplay) {
                     let texte = format!("Ça ne joue pas : {probleme}.");
                     ui.label(RichText::new(texte).size(12.5).color(accent()));
                 }
@@ -1474,7 +1501,23 @@ fn choix_sorties(ui: &mut egui::Ui, r: &mut Reglages) {
             });
         });
     }
-    if !r.sorties.is_empty() {
+    if r.sorties.iter().any(|s| sorties::est_airplay(&s.id)) {
+        ui.add_space(4.0);
+        ui.label(RichText::new("Le son du PC").font(titre(14.0)));
+        choix(
+            ui,
+            &mut r.son_pc,
+            &[
+                (SonPc::Cale, "Calé"),
+                (SonPc::Coupe, "Coupé"),
+                (SonPc::Direct, "Direct"),
+            ],
+        );
+        aide(
+            ui,
+            "Une enceinte AirPlay joue avec une seconde et demie de retard : une pause ou un nouveau titre s'y entendent un peu après le clic. « Calé » fait attendre le PC pour jouer ensemble. « Direct » non : tu entendras un écho.",
+        );
+    } else if !r.sorties.is_empty() {
         aide(
             ui,
             "Un écho ? Mets l'appareil le plus en retard, souvent un Bluetooth, en sortie de Windows, puis monte le retard des autres jusqu'à ce que l'écho disparaisse.",
@@ -1499,7 +1542,12 @@ fn cocher(r: &mut Reglages, id: &str, nom: &str) {
         r.sorties.push(connue.unwrap_or(Sortie {
             id: id.into(),
             nom: nom.into(),
-            volume: 100.0,
+            // Une enceinte AirPlay à fond surprendrait tout le monde.
+            volume: if sorties::est_airplay(id) {
+                30.0
+            } else {
+                100.0
+            },
             retard: 0.0,
         }));
     }
