@@ -7,7 +7,22 @@ const FICHIER: &str = "version";
 type Nouveaute = (Icone, &'static str, &'static str);
 
 /// Les versions, la plus récente en premier. À compléter à chaque publication.
-const VERSIONS: [(&str, &[Nouveaute]); 6] = [
+const VERSIONS: [(&str, &[Nouveaute]); 7] = [
+    (
+        "0.9.3",
+        &[
+            (
+                Icone::Pochette,
+                "Grande pochette",
+                "Clique sur l'image dans le lecteur, ou appuie sur F9 : la pochette et le spectre prennent toute la fenêtre.",
+            ),
+            (
+                Icone::Mini,
+                "Une fenêtre bien plus petite",
+                "Dans cette vue, réduis Ondine comme tu veux pour la garder à côté d'un jeu. Elle retient sa taille.",
+            ),
+        ],
+    ),
     (
         "0.9.2",
         &[

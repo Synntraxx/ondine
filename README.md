@@ -26,6 +26,7 @@
 - **AirPlay** : un HomePod ou une autre enceinte AirPlay 2 du même réseau, directement depuis Windows.
 - **L'égaliseur** : six bandes et des modèles tout prêts, et le même volume pour tous les titres.
 - **Les paroles** : elles défilent avec la musique, aussi en plein écran.
+- **La grande pochette** : l'image et le spectre dans toute la fenêtre, qui peut devenir toute petite à côté d'un jeu (F9).
 - **Le mini lecteur** : une petite plaque de verre, toujours devant les autres fenêtres.
 - **Le minuteur de sommeil** : dans 30 minutes, à la fin du titre ou tous les soirs à 23 h.
 - **Les raccourcis clavier** : ils marchent depuis n'importe quelle application.
@@ -43,6 +44,10 @@
 | ![Vue plein écran avec le spectre](captures/lecture.png) | ![Réglages : choix du style de la barre de lecture](captures/reglages.png) |
 | **Recherche** | **Multi-sortie** |
 | ![Derniers titres lancés et derniers mots cherchés](captures/recherche.png) | ![Choix des appareils, de leur volume et de leur retard](captures/double.png) |
+
+**Grande pochette** : un clic sur l'image dans le lecteur, ou F9
+
+<img src="captures/pochette.png" width="420" alt="La pochette et le spectre dans une petite fenêtre, avec le titre et les commandes dessous">
 
 **Style Frutiger Aero** (Réglages > Apparence)
 

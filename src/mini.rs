@@ -15,9 +15,9 @@ pub const MINIMUM: Vec2 = vec2(960.0, 600.0);
 /// La grande fenêtre, pour la retrouver.
 #[derive(Clone, Copy)]
 pub struct Avant {
-    taille: Vec2,
-    coin: Option<Pos2>,
-    agrandie: bool,
+    pub taille: Vec2,
+    pub coin: Option<Pos2>,
+    pub agrandie: bool,
 }
 
 /// En bas à droite de l'écran où se trouve Ondine, au-dessus de la barre des tâches.
@@ -39,11 +39,17 @@ impl Ondine {
     pub fn basculer_mini(&mut self, ctx: &egui::Context) {
         let coin = ctx.input(|i| i.viewport().outer_rect).map(|r| r.min);
         let envoyer = |commande| ctx.send_viewport_cmd(commande);
+        // La grande pochette tient dans une fenêtre plus petite que les pages.
+        let minimum = if self.pochette.is_some() {
+            pochette::MINIMUM
+        } else {
+            MINIMUM
+        };
         if let Some(avant) = self.mini.take() {
             self.coin_mini = coin;
             envoyer(ViewportCommand::WindowLevel(WindowLevel::Normal));
             envoyer(ViewportCommand::InnerSize(avant.taille));
-            envoyer(ViewportCommand::MinInnerSize(MINIMUM));
+            envoyer(ViewportCommand::MinInnerSize(minimum));
             if let Some(coin) = avant.coin {
                 envoyer(ViewportCommand::OuterPosition(coin));
             }
@@ -64,7 +70,7 @@ impl Ondine {
             taille: if agrandie || self.agrandie_avant {
                 FENETRE
             } else {
-                ctx.content_rect().size().max(MINIMUM).min(FENETRE * 2.0)
+                ctx.content_rect().size().max(minimum).min(FENETRE * 2.0)
             },
             coin: coin.filter(|_| !agrandie),
             agrandie,

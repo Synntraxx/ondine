@@ -28,6 +28,7 @@ mod pages;
 mod paroles;
 mod pixels;
 mod plein_ecran;
+mod pochette;
 mod raccourcis;
 mod reglages;
 mod soloist;
@@ -104,6 +105,10 @@ struct Ondine {
     mini: Option<mini::Avant>,
     /// Où était le mini lecteur la dernière fois.
     coin_mini: Option<Pos2>,
+    /// En grande pochette : la fenêtre à retrouver.
+    pochette: Option<mini::Avant>,
+    /// Où était la grande pochette la dernière fois.
+    coin_pochette: Option<Pos2>,
     /// Les paroles à la place du titre, en plein écran.
     paroles_plein: bool,
     fond: verre::Fond,
@@ -257,6 +262,8 @@ impl Ondine {
             agrandie_avant: false,
             mini: None,
             coin_mini: None,
+            pochette: None,
+            coin_pochette: None,
             paroles_plein: option("--paroles"),
             fond,
             recherche: String::new(),
@@ -288,6 +295,9 @@ impl Ondine {
         };
         if option("--mini") {
             ondine.basculer_mini(&cc.egui_ctx);
+        }
+        if option("--pochette") {
+            ondine.basculer_pochette(&cc.egui_ctx);
         }
         ondine
     }
@@ -347,6 +357,19 @@ impl Ondine {
             menus::morceau(&reponse, morceau, None, donnees, actions);
             let coin = style.arrondi_pochette();
             peindre_pochette(ui, morceau.vignette.as_deref(), image, coin);
+            // Un clic sur l'image l'affiche en grand.
+            let agrandir = ui
+                .interact(image, id.with("image"), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            menus::morceau(&agrandir, morceau, None, donnees, actions);
+            if agrandir.hovered() {
+                ui.painter()
+                    .rect_filled(image, theme::coin(coin), theme::sur_image());
+                dessiner_icone(ui, Icone::PleinEcran, image.center(), 8.0, theme::texte());
+            }
+            if flou::bulle(agrandir, POCHETTE).clicked() {
+                self.basculer_pochette(ui.ctx());
+            }
             let texte = Rect::from_min_max(
                 pos2(image.right() + 14.0, gauche.top()),
                 gauche.max - vec2(44.0, 0.0),
@@ -385,6 +408,16 @@ impl Ondine {
             aide,
         ) {
             self.basculer_plein_ecran(reglages.ctx());
+        }
+        if bouton(
+            &mut reglages,
+            Icone::Pochette,
+            32.0,
+            None,
+            theme::texte(),
+            POCHETTE,
+        ) {
+            self.basculer_pochette(reglages.ctx());
         }
         // Dans une petite fenêtre, le temps et le volume passent d'abord.
         let serre = place < 330.0;
@@ -1189,6 +1222,14 @@ impl eframe::App for Ondine {
                 self.basculer_mini(ui.ctx());
             }
             self.basculer_plein_ecran(ui.ctx());
+        } else if self.mini.is_none()
+            && !self.plein_ecran
+            && (ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F9))
+                || (self.pochette.is_some()
+                    && !egui::Popup::is_any_open(ui.ctx())
+                    && (retour || echap(ui))))
+        {
+            self.basculer_pochette(ui.ctx());
         } else if retour {
             actions.push(Action::Retour);
         } else if suite && !self.plein_ecran {
@@ -1215,6 +1256,21 @@ impl eframe::App for Ondine {
             // Ouvrir une page, un artiste par exemple, ramène à la fenêtre normale.
             if actions.iter().any(|a| matches!(a, Action::Ouvrir(_))) {
                 self.basculer_plein_ecran(ui.ctx());
+            }
+            for action in actions {
+                self.executer(ui.ctx(), action, &etat.nom_appareil);
+            }
+            return;
+        }
+        if self.pochette.is_some() {
+            self.vols.clear();
+            self.fond.dessiner(ui, pochette, None);
+            self.vue_pochette(ui, &etat, &donnees, &mut actions);
+            notifs::dessiner(ui.ctx(), &mut self.maj_plus_tard, &mut actions);
+            drop(donnees);
+            fenetre::redimensionner(ui.ctx());
+            if actions.iter().any(|a| matches!(a, Action::Ouvrir(_))) {
+                self.basculer_pochette(ui.ctx());
             }
             for action in actions {
                 self.executer(ui.ctx(), action, &etat.nom_appareil);
@@ -2114,7 +2170,11 @@ enum Icone {
     Lune,
     /// Une petite fenêtre dans une grande.
     Mini,
+    /// Une image, et le spectre dessous.
+    Pochette,
 }
+
+const POCHETTE: &str = "Grande pochette (F9)";
 
 fn bouton(
     ui: &mut egui::Ui,
@@ -2355,6 +2415,14 @@ fn dessiner_icone(ui: &egui::Ui, icone: Icone, c: Pos2, r: f32, couleur: Color32
             dessin.rect_stroke(cadre, 3, fin, egui::StrokeKind::Middle);
             let petite = Rect::from_min_max(point(0.05, 0.0), point(0.8, 0.6));
             dessin.rect_filled(petite, 1, couleur);
+        }
+        Icone::Pochette => {
+            let fin = Stroke::new(1.5, couleur);
+            let image = Rect::from_min_max(point(-0.95, -1.05), point(0.95, 0.3));
+            dessin.rect_stroke(image, 2, fin, egui::StrokeKind::Middle);
+            for (x, haut) in [(-0.8, 0.8), (-0.27, 0.6), (0.27, 0.72), (0.8, 0.58)] {
+                dessin.line_segment([point(x, haut), point(x, 1.1)], fin);
+            }
         }
         Icone::Horloge => {
             dessin.circle_stroke(c, r, trait_);

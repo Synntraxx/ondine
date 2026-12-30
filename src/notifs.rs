@@ -57,9 +57,11 @@ fn part(age: f32) -> f32 {
 
 /// Dessine les notifications, la mise à jour en premier.
 pub fn dessiner(ctx: &egui::Context, maj_plus_tard: &mut bool, actions: &mut Actions) {
+    let ecran = ctx.content_rect();
+    let largeur = LARGEUR.min(ecran.width() - 32.0);
     let mut place = Rect::from_min_size(
-        pos2(ctx.content_rect().right() - LARGEUR - 16.0, 72.0),
-        vec2(LARGEUR, HAUTEUR),
+        pos2(ecran.right() - largeur - 16.0, 72.0),
+        vec2(largeur, HAUTEUR),
     );
     if !*maj_plus_tard && mise_a_jour(ctx, place, maj_plus_tard, actions) {
         place = place.translate(vec2(0.0, HAUTEUR + ECART));
@@ -125,7 +127,8 @@ fn mise_a_jour(
         _ => return false,
     };
     // Avec ses boutons, elle a besoin de plus de place.
-    let zone = zone.with_min_x(zone.right() - if prete { 460.0 } else { LARGEUR });
+    let place = ctx.content_rect().width() - 32.0;
+    let zone = zone.with_min_x(zone.right() - if prete { 460.0 } else { LARGEUR }.min(place));
     plaque(ctx, ("notif", usize::MAX), zone, |ui| {
         dessiner_icone(ui, Icone::Bas, rond(zone), 7.0, accent());
         let mut boutons = a_droite(ui, zone);
@@ -134,7 +137,21 @@ fn mise_a_jour(
             if pages::bouton_texte(&mut boutons, "Relancer", true) {
                 actions.push(Action::Relancer);
             }
-            if pages::bouton_texte(&mut boutons, "Plus tard", false) {
+            // Dans une petite fenêtre, une croix suffit : le texte garde sa place.
+            let ferme = if place < 460.0 {
+                let couleur = theme::discret();
+                bouton(
+                    &mut boutons,
+                    Icone::Fermer,
+                    26.0,
+                    None,
+                    couleur,
+                    "Plus tard",
+                )
+            } else {
+                pages::bouton_texte(&mut boutons, "Plus tard", false)
+            };
+            if ferme {
                 *plus_tard = true;
             }
         }
