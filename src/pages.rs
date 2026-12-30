@@ -7,7 +7,9 @@ use eframe::egui::epaint::RectShape;
 use eframe::egui::{Key, TextEdit};
 
 use super::*;
-use crate::compte::{Collection, Connexion, Donnees, FicheArtiste, Liste, Objet, RETOUR, Source};
+use crate::compte::{
+    Appareil, Collection, Connexion, Donnees, FicheArtiste, Liste, Objet, RETOUR, Source,
+};
 use crate::filtres::{self, Selection, TRIS, Tri};
 use crate::infos::{self, Infos};
 use crate::spectre::Niveaux;
@@ -87,6 +89,12 @@ pub enum Action {
     AnnulerConnexion,
     Deconnecter,
     Actualiser,
+    /// Relit la liste des appareils du compte.
+    VoirAppareils,
+    /// Envoie la musique sur cet appareil.
+    ChangerAppareil(Appareil),
+    /// Un artiste dont on n'a que le nom ; vrai pour le lire, faux pour ouvrir sa page.
+    ArtisteNomme(String, bool),
 }
 
 pub type Actions = Vec<Action>;
@@ -927,6 +935,7 @@ pub fn artiste(
                 }
             });
             ui.add_space(24.0);
+            similaires(ui, artiste, donnees, actions);
             a_propos(ui, artiste, donnees);
             ui.add_space(defilement::marge_basse(ui));
         })
@@ -1010,6 +1019,38 @@ fn chiffres(infos: &Infos) -> String {
         .filter_map(|(nombre, nom)| Some(format!("{} {nom}", infos::abreger(nombre?))))
         .collect();
     parties.join("  ·  ")
+}
+
+/// Artistes proches. Deezer n'en donne que le nom : Spotify les retrouve au moment du clic.
+fn similaires(ui: &mut egui::Ui, artiste: &Collection, donnees: &Donnees, actions: &mut Actions) {
+    let Some(infos) = donnees.infos.get(&artiste.id) else {
+        return;
+    };
+    const NOM: &str = "Artistes similaires";
+    let Some(liste) = &infos.similaires else {
+        let (nombre, _) = grille(ui.available_width());
+        rangee_de_cartes(ui, NOM, "", nombre, |ui, _, cote| {
+            fenetre::carte_squelette(ui, cote);
+        });
+        return;
+    };
+    if liste.is_empty() {
+        return;
+    }
+    rangee_de_cartes(ui, NOM, "", liste.len(), |ui, i, cote| {
+        let proche = &liste[i];
+        let (choix, _) = carte(
+            ui,
+            cote,
+            proche.image.as_deref(),
+            &proche.nom,
+            &proche.detail,
+        );
+        if choix != Choix::Rien {
+            let lire = choix == Choix::Lire;
+            actions.push(Action::ArtisteNomme(proche.nom.clone(), lire));
+        }
+    });
 }
 
 /// Biographie, et d'où viennent les chiffres.

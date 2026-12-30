@@ -1514,29 +1514,32 @@ fn ligne_curseur_de(
     });
 }
 
-/// Le panneau du bouton « Multi-sortie », dans la barre de lecture.
-pub fn panneau_sortie(ui: &mut egui::Ui) {
+/// Le panneau du bouton « Appareils », dans la barre de lecture : d'abord `dessus`,
+/// puis la multi-sortie.
+pub fn panneau_sortie(ui: &mut egui::Ui, dessus: impl FnOnce(&mut egui::Ui)) {
     let avant = actuels();
     let mut r = (*avant).clone();
     flou::sous_menu(ui);
-    ui.set_width(340.0);
+    let ecran = ui.ctx().content_rect().size();
+    ui.set_width((ecran.x - 40.0).min(340.0));
     Frame::NONE
         .inner_margin(Margin::symmetric(10, 8))
         .show(ui, |ui| {
             // Les menus étirent leurs textes d'un bord à l'autre : pas ici.
             ui.with_layout(Layout::top_down(Align::Min), |ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
-                let texte = RichText::new("Multi-sortie").font(titre(16.0));
-                outils_sorties(ui, &mut r, texte);
                 // Certains PC ont dix appareils : la liste défile.
-                const HAUTEUR: f32 = 300.0;
+                let hauteur = (ecran.y - 150.0).clamp(200.0, 480.0);
                 ScrollArea::vertical()
-                    .max_height(HAUTEUR)
+                    .max_height(hauteur)
                     // Sinon le panneau garde la taille qu'il avait avant de connaître les appareils.
-                    .min_scrolled_height(HAUTEUR)
+                    .min_scrolled_height(hauteur)
                     .show(ui, |ui| {
                         // Les étoiles ne doivent pas toucher la barre de défilement.
                         ui.set_max_width(ui.available_width() - 16.0);
+                        dessus(ui);
+                        let texte = RichText::new("Multi-sortie").font(titre(16.0));
+                        outils_sorties(ui, &mut r, texte);
                         choix_sorties(ui, &mut r);
                     });
             });

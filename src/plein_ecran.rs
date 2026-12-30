@@ -218,7 +218,7 @@ impl Ondine {
         if bouton(&mut droite, Icone::Micro, 34.0, None, couleur, "Paroles") {
             self.paroles_plein = !self.paroles_plein;
         }
-        bouton_sortie(&mut droite, f32::INFINITY);
+        bouton_sortie(&mut droite, f32::INFINITY, etat, donnees, actions);
         self.volume(&mut droite, etat);
     }
 }

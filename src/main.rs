@@ -5,6 +5,7 @@
 
 mod aero;
 mod airplay;
+mod appareils;
 mod barre_taches;
 mod blocs;
 mod compte;
@@ -433,7 +434,7 @@ impl Ondine {
         {
             self.basculer_mini(reglages.ctx());
         }
-        bouton_sortie(&mut reglages, tout.top());
+        bouton_sortie(&mut reglages, tout.top(), etat, donnees, actions);
         let ouvertes = self.page == Page::Paroles;
         let couleur = if ouvertes { accent() } else { theme::texte() };
         if bouton(&mut reglages, Icone::Micro, 32.0, None, couleur, "Paroles") {
@@ -447,7 +448,10 @@ impl Ondine {
         reglages.add_space(8.0);
         // Quand ça joue ailleurs, ni le temps ni le spectre d'ici n'ont de sens.
         if let Some(ailleurs) = &donnees.ailleurs {
-            lecture_ailleurs(&mut reglages, ailleurs);
+            if lecture_ailleurs(&mut reglages, ailleurs) {
+                egui::Popup::open_id(reglages.ctx(), appareils::id_fenetre());
+                actions.push(Action::VoirAppareils);
+            }
             return;
         }
         let duree = etat.morceau.as_ref().map_or(0, |m| m.duree_ms);
@@ -989,6 +993,14 @@ impl Ondine {
                 self.compte.deconnecter();
             }
             Action::Actualiser => self.compte.actualiser(),
+            Action::VoirAppareils => self.compte.voir_appareils(),
+            Action::ChangerAppareil(choisi) => {
+                // En pause, l'autre appareil reste en pause.
+                let joue = self.client.etat.lock().unwrap().en_lecture
+                    || self.compte.donnees.lock().unwrap().ailleurs.is_some();
+                self.compte.changer_appareil(choisi, appareil, joue);
+            }
+            Action::ArtisteNomme(nom, lire) => self.compte.trouver_artiste(&nom, lire),
         }
     }
 
@@ -1182,6 +1194,14 @@ impl eframe::App for Ondine {
         let mut actions = Actions::new();
         let mut donnees = partage.lock().unwrap();
         self.suivre_ailleurs(ui.ctx(), &etat, &mut donnees);
+        if let Some((artiste, lire)) = donnees.trouve.take() {
+            if lire {
+                actions.push(Action::JouerTout(artiste.uri));
+            } else if matches!(self.page, Page::Artiste(_)) {
+                // Sinon, on est déjà parti voir autre chose.
+                actions.push(Action::Ouvrir(Page::Artiste(artiste)));
+            }
+        }
         if self.client_id.is_empty() && !donnees.client_id.is_empty() {
             self.client_id = donnees.client_id.clone();
         }
@@ -1941,21 +1961,37 @@ fn ligne_libre(
     reponse
 }
 
-/// Bouton de la multi-sortie, coloré quand elle est allumée. Un clic ouvre ses réglages,
-/// au-dessus du lecteur, dont `haut` est le bord (ou juste au-dessus du bouton, sans bord).
-fn bouton_sortie(ui: &mut egui::Ui, haut: f32) {
-    let couleur = if reglages::actuels().sorties.is_empty() {
+/// Bouton des appareils et de la multi-sortie, coloré quand le son sort aussi ailleurs. Un clic
+/// ouvre ses réglages, au-dessus du lecteur, dont `haut` est le bord (ou juste au-dessus du
+/// bouton, sans bord).
+fn bouton_sortie(
+    ui: &mut egui::Ui,
+    haut: f32,
+    etat: &Etat,
+    donnees: &Donnees,
+    actions: &mut Actions,
+) {
+    let couleur = if reglages::actuels().sorties.is_empty() && donnees.ailleurs.is_none() {
         theme::discret()
     } else {
         accent()
     };
-    let reponse = bouton_reponse(ui, Icone::Sorties, 32.0, None, couleur, "Multi-sortie");
-    egui::Popup::menu(&reponse)
+    let aide = "Appareils et multi-sortie";
+    let reponse = bouton_reponse(ui, Icone::Sorties, 32.0, None, couleur, aide);
+    let ouvert = egui::Popup::menu(&reponse)
+        .id(appareils::id_fenetre())
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .style(flou::style_menu)
         .align(egui::RectAlign::TOP_END)
         .gap((reponse.rect.top() - haut).max(0.0) + 10.0)
-        .show(reglages::panneau_sortie);
+        .show(|ui| {
+            reglages::panneau_sortie(ui, |ui| {
+                appareils::panneau(ui, donnees, &etat.nom_appareil, actions);
+            });
+        });
+    if ouvert.is_some() && reponse.clicked() {
+        actions.push(Action::VoirAppareils);
+    }
 }
 
 /// Ouvre l'appli Spotify officielle, si elle est installée.
@@ -1982,8 +2018,8 @@ fn ouvrir_spotify() {
     }
 }
 
-/// « Lecture sur iPhone », dans la place qui reste à droite du lecteur.
-fn lecture_ailleurs(ui: &mut egui::Ui, ailleurs: &compte::Ailleurs) {
+/// « Lecture sur iPhone », dans la place qui reste à droite du lecteur. Vrai si on clique dessus.
+fn lecture_ailleurs(ui: &mut egui::Ui, ailleurs: &compte::Ailleurs) -> bool {
     let police = titre(14.0);
     let largeur = |texte: &str, police: FontId| {
         let texte = ui
@@ -1994,7 +2030,10 @@ fn lecture_ailleurs(ui: &mut egui::Ui, ailleurs: &compte::Ailleurs) {
     let voulue =
         largeur(&ailleurs.appareil, police).max(largeur("Lecture sur", FontId::proportional(12.0)));
     let taille = vec2((voulue + 30.0).min(ui.available_width()), 40.0);
-    let (zone, reponse) = ui.allocate_exact_size(taille, Sense::hover());
+    let (zone, reponse) = ui.allocate_exact_size(taille, Sense::click());
+    let reponse = reponse.on_hover_cursor(egui::CursorIcon::PointingHand);
+    reponse
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Changer d'appareil"));
     let icone = pos2(zone.left() + 9.0, zone.center().y);
     dessiner_icone(ui, Icone::Appareil(ailleurs.mobile), icone, 9.0, accent());
     let texte = zone.with_min_x(zone.left() + 28.0);
@@ -2016,7 +2055,7 @@ fn lecture_ailleurs(ui: &mut egui::Ui, ailleurs: &compte::Ailleurs) {
     if !ailleurs.titre.is_empty() {
         aide = format!("{aide}\n{}", ailleurs.titre);
     }
-    flou::bulle(reponse, &aide);
+    flou::bulle(reponse, &format!("{aide}\nClique pour changer d'appareil")).clicked()
 }
 
 /// Bouton « j'aime ».

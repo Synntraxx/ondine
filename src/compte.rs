@@ -154,6 +154,33 @@ pub struct Donnees {
     pub ailleurs: Option<Ailleurs>,
     /// Quand redemander à Spotify où ça joue. Vide tant qu'une réponse est attendue.
     pub prochain_ailleurs: Option<Instant>,
+    pub appareils: Appareils,
+    /// Artiste retrouvé par son nom ; vrai s'il faut le lire plutôt qu'ouvrir sa page.
+    pub trouve: Option<(Collection, bool)>,
+}
+
+/// Un appareil du compte Spotify, sur lequel on peut envoyer la musique.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Appareil {
+    pub id: String,
+    pub nom: String,
+    /// « Téléphone », « Télé »…
+    pub genre: &'static str,
+    pub mobile: bool,
+    /// La musique est sur celui-là, même en pause.
+    pub actif: bool,
+    /// Spotify interdit de le commander d'ailleurs.
+    pub bloque: bool,
+}
+
+#[derive(Default)]
+pub struct Appareils {
+    pub liste: Vec<Appareil>,
+    pub chargement: bool,
+    pub erreur: Option<String>,
+    /// Identifiant de celui vers lequel la musique est en route.
+    pub vers: Option<String>,
+    lus: Option<Instant>,
 }
 
 /// Une lecture sur un autre appareil : le téléphone, la télé…
@@ -279,6 +306,11 @@ enum Demande {
     LireAimes(usize),
     /// Sur quel appareil ça joue ? Avec le nom du nôtre.
     Ailleurs(String),
+    ListerAppareils,
+    /// Envoie la musique sur un appareil. Avec le nom du nôtre, et s'il faut la lancer.
+    ChangerAppareil(Appareil, String, bool),
+    /// Un artiste dont on n'a que le nom ; vrai pour le lire.
+    TrouverArtiste(String, bool),
     Lire {
         corps: Value,
         /// Morceau à lancer directement par Soloist si la Web API refuse.
@@ -401,17 +433,37 @@ impl Compte {
             })
             .collect();
         let squelettes = std::env::args().any(|a| a == "--squelettes");
+        let ailleurs = std::env::args().any(|a| a == "--ailleurs");
+        let appareil = |nom: &str, genre, mobile, actif| Appareil {
+            id: nom.into(),
+            nom: nom.into(),
+            genre,
+            mobile,
+            actif,
+            bloque: false,
+        };
         let donnees = Donnees {
             connexion: Connexion::Connecte,
+            appareils: Appareils {
+                liste: vec![
+                    appareil("iPhone", "Téléphone", true, ailleurs),
+                    // La démo n'a pas de nom dans Spotify.
+                    appareil("", "Ordinateur", false, !ailleurs),
+                    appareil("Télé du salon", "Télé", false, false),
+                    Appareil {
+                        bloque: true,
+                        ..appareil("Enceinte de la cuisine", "Enceinte", false, false)
+                    },
+                ],
+                ..Appareils::default()
+            },
             peut_modifier: true,
             // --demo --ailleurs : comme si le téléphone jouait.
-            ailleurs: std::env::args()
-                .any(|a| a == "--ailleurs")
-                .then(|| Ailleurs {
-                    appareil: "iPhone".into(),
-                    mobile: true,
-                    titre: "Morceau d'essai · Artiste Un".into(),
-                }),
+            ailleurs: ailleurs.then(|| Ailleurs {
+                appareil: "iPhone".into(),
+                mobile: true,
+                titre: "Morceau d'essai · Artiste Un".into(),
+            }),
             profil: Some(Profil {
                 id: "moi".into(),
                 nom: "Profil fictif".into(),
@@ -432,6 +484,16 @@ impl Compte {
                     fans: Some(892_200),
                     auditeurs: Some(1_240_000),
                     ecoutes: Some(48_600_000),
+                    similaires: (!squelettes).then(|| {
+                        (1..=12)
+                            .map(|n| Collection {
+                                nom: format!("Artiste proche {n}"),
+                                image: std::env::var("ONDINE_POCHETTE").ok(),
+                                detail: "Artiste".into(),
+                                ..Collection::default()
+                            })
+                            .collect()
+                    }),
                     bio: Some(infos::Bio {
                         texte: "Texte fictif qui raconte la carrière de l'artiste. ".repeat(12),
                         source: "Wikipédia (CC BY-SA)",
@@ -492,6 +554,46 @@ impl Compte {
         self.demander(Demande::Ailleurs(appareil.to_string()));
     }
 
+    /// Relit les appareils du compte, sauf si on vient de le faire : Spotify compte les demandes.
+    pub fn voir_appareils(&self) {
+        {
+            let mut donnees = self.donnees.lock().unwrap();
+            let connecte = donnees.connexion == Connexion::Connecte;
+            let appareils = &mut donnees.appareils;
+            let frais = |lus: Instant| lus.elapsed() < Duration::from_secs(3);
+            if !connecte || appareils.chargement || appareils.lus.is_some_and(frais) {
+                return;
+            }
+            appareils.chargement = true;
+        }
+        if self.demandes.send(Demande::ListerAppareils).is_err() {
+            self.donnees.lock().unwrap().appareils.chargement = false;
+        }
+    }
+
+    /// Envoie la musique sur un autre appareil, ou la ramène ici. `nous` : notre nom.
+    pub fn changer_appareil(&self, appareil: Appareil, nous: &str, jouer: bool) {
+        let id = appareil.id.clone();
+        {
+            let appareils = &mut self.donnees.lock().unwrap().appareils;
+            if appareils.vers.is_some() {
+                return;
+            }
+            appareils.vers = Some(id.clone());
+            appareils.erreur = None;
+        }
+        let demande = Demande::ChangerAppareil(appareil, nous.to_string(), jouer);
+        if self.demandes.send(demande).is_err() {
+            // En démo, tout réussit.
+            self.donnees.lock().unwrap().appareils.arrive(&id);
+        }
+    }
+
+    /// Cherche sur Spotify un artiste dont on n'a que le nom. La réponse arrive dans `trouve`.
+    pub fn trouver_artiste(&self, nom: &str, lire: bool) {
+        self.demander(Demande::TrouverArtiste(nom.to_string(), lire));
+    }
+
     pub fn actualiser(&self) {
         self.demander(Demande::Actualiser);
     }
@@ -547,7 +649,12 @@ impl Compte {
         let (donnees, rafraichir) = (self.donnees.clone(), self.rafraichir.clone());
         let (id, nom) = (artiste.id.clone(), artiste.nom.clone());
         thread::spawn(move || {
-            let infos = infos::chercher(&id, &nom);
+            let infos = infos::chercher(&id, &nom, |similaires| {
+                if let Some(infos) = donnees.lock().unwrap().infos.get_mut(&id) {
+                    infos.similaires = Some(similaires);
+                }
+                rafraichir();
+            });
             donnees.lock().unwrap().infos.insert(id, infos);
             rafraichir();
         });
@@ -754,6 +861,11 @@ impl Ouvrier {
                 Demande::Verifier(uris) => self.verifier(uris),
                 Demande::LireAimes(decalage) => self.lire_aimes(decalage),
                 Demande::Ailleurs(nous) => self.voir_ailleurs(&nous),
+                Demande::ListerAppareils => self.lister_appareils(),
+                Demande::ChangerAppareil(appareil, nous, jouer) => {
+                    self.changer_appareil(&appareil, &nous, jouer);
+                }
+                Demande::TrouverArtiste(nom, lire) => self.trouver_artiste(&nom, lire),
                 Demande::Lire {
                     corps,
                     secours,
@@ -1595,6 +1707,69 @@ impl Ouvrier {
         });
     }
 
+    fn lister_appareils(&mut self) {
+        let reponse = self.api("GET", "/me/player/devices", None);
+        self.modifier(|d| {
+            d.appareils.chargement = false;
+            d.appareils.lus = Some(Instant::now());
+            match reponse {
+                Ok(r) => {
+                    d.appareils.liste = lire_appareils(&r);
+                    d.appareils.erreur = None;
+                }
+                Err(erreur) => d.appareils.erreur = Some(format!("{erreur}.")),
+            }
+        });
+    }
+
+    fn changer_appareil(&mut self, appareil: &Appareil, nous: &str, jouer: bool) {
+        let mut corps = json!({ "device_ids": [appareil.id] });
+        // Sans cette ligne, Spotify garde la lecture ou la pause comme elle était.
+        if jouer {
+            corps["play"] = true.into();
+        }
+        if let Err(erreur) = self.api("PUT", "/me/player", Some(&corps)) {
+            let ici = appareil.nom == nous;
+            let nom = if ici { "Ce PC" } else { &appareil.nom };
+            let texte = if ici {
+                format!("{nom} n'a pas pu reprendre la musique : {erreur}.")
+            } else {
+                format!("{nom} n'a pas répondu : {erreur}. Ouvre Spotify dessus, puis réessaie.")
+            };
+            self.modifier(|d| {
+                d.appareils.vers = None;
+                d.appareils.erreur = Some(texte);
+            });
+            notifs::dire(Icone::Fermer, "La musique n'a pas bougé", nom);
+            return;
+        }
+        // Spotify met un instant à le savoir lui-même.
+        thread::sleep(Duration::from_millis(1500));
+        self.voir_ailleurs(nous);
+        self.lister_appareils();
+        self.modifier(|d| {
+            d.appareils.arrive(&appareil.id);
+            if appareil.nom != nous && jouer && d.ailleurs.is_none() {
+                d.prochain_ailleurs = Some(Instant::now() + Duration::from_secs(4));
+            }
+        });
+        if appareil.nom == nous {
+            notifs::dire(Icone::Appareil(false), "Lecture sur ce PC", "");
+        }
+    }
+
+    fn trouver_artiste(&mut self, nom: &str, lire: bool) {
+        let chemin = format!("/search?type=artist&limit=10&q={}", encoder(nom));
+        match self.api("GET", &chemin, None) {
+            Ok(r) => match artiste_nomme(&r, nom) {
+                Some(artiste) => self.modifier(|d| d.trouve = Some((artiste, lire))),
+                None => notifs::dire(Icone::Loupe, "Introuvable sur Spotify", nom),
+            },
+            Err(erreur) => notifs::dire(Icone::Fermer, "Artiste non ouvert", erreur),
+        }
+        (self.rafraichir)();
+    }
+
     fn lire(&mut self, corps: &Value, nom: &str) -> Resultat<()> {
         let connu = self.appareil.clone().filter(|(n, _)| n == nom);
         let id = match connu {
@@ -1623,6 +1798,7 @@ fn famille(chemin: &str) -> String {
     match parties[..] {
         // Regarder où ça joue ne doit jamais bloquer le bouton lecture.
         ["me", "player"] => "me/player (où)".into(),
+        ["me", "player", "devices"] => "me/player/devices".into(),
         ["me", suite, ..] => format!("me/{suite}"),
         [nom, _, suite, ..] => format!("{nom}/{suite}"),
         [nom, ..] => nom.to_string(),
@@ -1659,6 +1835,54 @@ fn lire_ailleurs(reponse: &Value, nous: &str) -> Option<Ailleurs> {
         mobile: matches!(genre.as_str(), "smartphone" | "tablet"),
         titre,
     })
+}
+
+impl Appareils {
+    /// La musique est maintenant sur celui-là.
+    fn arrive(&mut self, id: &str) {
+        self.vers = None;
+        for appareil in &mut self.liste {
+            appareil.actif = appareil.id == id;
+        }
+    }
+}
+
+fn lire_appareils(reponse: &Value) -> Vec<Appareil> {
+    tableau(&reponse["devices"])
+        .iter()
+        .filter_map(|a| {
+            let nom = a["name"].as_str().filter(|n| !n.is_empty())?;
+            let id = texte(&a["id"]);
+            let genre = match texte(&a["type"]).to_lowercase().as_str() {
+                "computer" => "Ordinateur",
+                "smartphone" => "Téléphone",
+                "tablet" => "Tablette",
+                "speaker" | "castaudio" | "audiodongle" => "Enceinte",
+                "tv" | "castvideo" | "stb" => "Télé",
+                "avr" => "Ampli",
+                "gameconsole" => "Console",
+                "automobile" => "Voiture",
+                _ => "Appareil",
+            };
+            Some(Appareil {
+                nom: nom.to_string(),
+                genre,
+                mobile: matches!(genre, "Téléphone" | "Tablette"),
+                actif: a["is_active"] == true,
+                bloque: id.is_empty() || a["is_restricted"] == true,
+                id,
+            })
+        })
+        .collect()
+}
+
+/// Le premier artiste trouvé qui porte exactement ce nom.
+fn artiste_nomme(reponse: &Value, nom: &str) -> Option<Collection> {
+    let cherche = infos::simplifier(nom);
+    tableau(&reponse["artists"]["items"])
+        .iter()
+        .filter_map(lire_artiste)
+        .find(|a| infos::simplifier(&a.nom) == cherche)
 }
 
 /// Ajoute des albums à une discographie, sans doublon. `artiste` : ne garder que les siens.
@@ -1952,8 +2176,46 @@ mod tests {
         assert_eq!(famille("/artists/abc"), "artists");
         assert_eq!(famille("/me/player/play?device_id=1"), "me/player");
         assert_ne!(famille("/me/player"), "me/player");
+        assert_ne!(famille("/me/player/devices"), "me/player");
         assert_eq!(famille("/search?q=a/b/c"), "search");
         assert!(limite(46903).ends_with("dans 13 h 01"));
+    }
+
+    #[test]
+    fn appareils_du_compte() {
+        let reponse = json!({ "devices": [
+            { "id": "a", "name": "Ondine", "type": "Computer", "is_active": true },
+            { "id": "b", "name": "iPhone", "type": "Smartphone", "is_active": false },
+            { "id": null, "name": "Ampli", "type": "AVR", "is_restricted": true },
+            { "id": "d", "name": "", "type": "Speaker" },
+        ]});
+        let liste = lire_appareils(&reponse);
+        assert_eq!(liste.len(), 3);
+        assert!(liste[0].actif && !liste[0].mobile && !liste[0].bloque);
+        assert!(liste[1].mobile && liste[1].genre == "Téléphone");
+        assert!(liste[2].bloque);
+        assert!(lire_appareils(&Value::Null).is_empty());
+
+        // Une fois la musique partie, un seul appareil est en cours.
+        let mut appareils = Appareils {
+            vers: Some("b".into()),
+            liste,
+            ..Appareils::default()
+        };
+        appareils.arrive("b");
+        assert_eq!(appareils.vers, None);
+        let actifs: Vec<bool> = appareils.liste.iter().map(|a| a.actif).collect();
+        assert_eq!(actifs, [false, true, false]);
+    }
+
+    #[test]
+    fn artiste_retrouve_par_son_nom() {
+        let artiste = |id: &str, nom: &str| json!({ "id": id, "uri": format!("spotify:artist:{id}"), "name": nom });
+        let reponse = json!({ "artists": { "items": [
+            artiste("1", "Kaaris Karaoké"), artiste("2", "KAARIS"), artiste("3", "Kaaris"),
+        ]}});
+        assert_eq!(artiste_nomme(&reponse, "Kaaris").unwrap().id, "2");
+        assert_eq!(artiste_nomme(&reponse, "La Fouine"), None);
     }
 
     #[test]

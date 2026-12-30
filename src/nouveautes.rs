@@ -7,7 +7,22 @@ const FICHIER: &str = "version";
 type Nouveaute = (Icone, &'static str, &'static str);
 
 /// Les versions, la plus récente en premier. À compléter à chaque publication.
-const VERSIONS: [(&str, &[Nouveaute]); 7] = [
+const VERSIONS: [(&str, &[Nouveaute]); 8] = [
+    (
+        "0.9.4",
+        &[
+            (
+                Icone::Appareil(true),
+                "Change d'appareil",
+                "Le bouton des sorties, dans le lecteur, montre tes téléphones, télés et enceintes Spotify. Un clic y envoie la musique, un autre la ramène.",
+            ),
+            (
+                Icone::Compte,
+                "Artistes similaires",
+                "Sur la page d'un artiste, sous ses titres : douze artistes proches à découvrir.",
+            ),
+        ],
+    ),
     (
         "0.9.3",
         &[

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::compte::encoder;
+use crate::compte::{Collection, encoder};
 
 #[derive(Clone, Debug, Default)]
 pub struct Infos {
@@ -20,6 +20,9 @@ pub struct Infos {
     /// Chiffres de ListenBrainz : ceux de ses utilisateurs, pas de Spotify.
     pub auditeurs: Option<u64>,
     pub ecoutes: Option<u64>,
+    /// Artistes proches d'après Deezer : un nom et une photo, sans identifiant Spotify.
+    /// Vide tant que la réponse n'est pas là.
+    pub similaires: Option<Vec<Collection>>,
 }
 
 #[derive(Clone, Debug)]
@@ -30,16 +33,25 @@ pub struct Bio {
 }
 
 /// Interroge les trois services en même temps. Ce qui échoue reste simplement vide.
-pub fn chercher(id: &str, nom: &str) -> Infos {
+/// Les artistes proches arrivent bien avant le reste : `proches` les reçoit tout de suite.
+pub fn chercher(id: &str, nom: &str, proches: impl Fn(Vec<Collection>) + Sync) -> Infos {
     let agent = &agent();
     thread::scope(|s| {
         let bio = s.spawn(|| wikipedia(agent, id));
-        let fans = s.spawn(|| deezer(agent, nom));
+        let fans = s.spawn(|| {
+            let trouve = deezer(agent, nom);
+            let similaires = trouve.and_then(|(id, _)| similaires(agent, id));
+            let similaires = similaires.unwrap_or_default();
+            proches(similaires.clone());
+            (trouve.map(|(_, fans)| fans), similaires)
+        });
         let (auditeurs, ecoutes) = ecoutes_artiste(agent, id).unwrap_or_default();
+        let (fans, similaires) = fans.join().unwrap_or_default();
         Infos {
             chargement: false,
             bio: bio.join().ok().flatten(),
-            fans: fans.join().ok().flatten(),
+            fans,
+            similaires: Some(similaires),
             auditeurs,
             ecoutes,
         }
@@ -97,7 +109,8 @@ fn wikipedia(agent: &ureq::Agent, id: &str) -> Option<Bio> {
     })
 }
 
-fn deezer(agent: &ureq::Agent, nom: &str) -> Option<u64> {
+/// Identifiant Deezer et nombre de fans.
+fn deezer(agent: &ureq::Agent, nom: &str) -> Option<(u64, u64)> {
     let url = format!(
         "https://api.deezer.com/search/artist?limit=5&q={}",
         encoder(nom)
@@ -109,8 +122,31 @@ fn deezer(agent: &ureq::Agent, nom: &str) -> Option<u64> {
         .iter()
         // Exactement le même nom, pour ne pas afficher les fans d'un autre.
         .filter(|a| a["name"].as_str().is_some_and(|n| simplifier(n) == cherche))
-        .filter_map(|a| a["nb_fan"].as_u64())
-        .max()
+        .filter_map(|a| Some((a["id"].as_u64()?, a["nb_fan"].as_u64()?)))
+        .max_by_key(|(_, fans)| *fans)
+}
+
+fn similaires(agent: &ureq::Agent, id: u64) -> Option<Vec<Collection>> {
+    let url = format!("https://api.deezer.com/artist/{id}/related?limit=12");
+    Some(lire_similaires(&lire(agent, &url)?))
+}
+
+fn lire_similaires(reponse: &Value) -> Vec<Collection> {
+    let artistes = reponse["data"].as_array().into_iter().flatten();
+    artistes
+        .filter_map(|a| {
+            // Sans photo, Deezer donne une adresse sans numéro d'image : une silhouette grise.
+            let image = a["picture_medium"]
+                .as_str()
+                .filter(|i| i.starts_with("https://") && !i.contains("/artist//"));
+            Some(Collection {
+                nom: a["name"].as_str().filter(|n| !n.is_empty())?.to_string(),
+                detail: "Artiste".into(),
+                image: image.map(str::to_string),
+                ..Collection::default()
+            })
+        })
+        .collect()
 }
 
 // --- Écoutes : MusicBrainz identifie les artistes et les titres, ListenBrainz les compte ---
@@ -319,11 +355,29 @@ mod tests {
         assert_eq!(additionner(&versions, &reponse)[&nom], 5080);
     }
 
+    #[test]
+    fn artistes_similaires() {
+        let reponse = json!({ "data": [
+            { "name": "Un", "picture_medium": "https://x/images/artist/ab/250x250.jpg" },
+            { "name": "Deux", "picture_medium": "https://x/images/artist//250x250.jpg" },
+            { "name": "" },
+        ]});
+        let trouves = lire_similaires(&reponse);
+        assert_eq!(trouves.len(), 2);
+        assert!(trouves[0].image.is_some() && trouves[1].image.is_none());
+        assert!(lire_similaires(&json!({ "error": {} })).is_empty());
+    }
+
     /// Interroge vraiment tous les services : `cargo test -- --ignored vrais_services`
     #[test]
     #[ignore]
     fn vrais_services() {
-        let infos = chercher("58wXmynHaAWI5hwlPZP3qL", "Booba");
+        let debut = Instant::now();
+        let infos = chercher("58wXmynHaAWI5hwlPZP3qL", "Booba", |proches| {
+            let noms: Vec<_> = proches.iter().map(|a| a.nom.as_str()).collect();
+            println!("{noms:?} en {:.1} s", debut.elapsed().as_secs_f32());
+            assert!(proches.len() >= 8 && proches.iter().any(|a| a.image.is_some()));
+        });
         let bio = infos.bio.expect("biographie");
         println!(
             "fans {:?}, auditeurs {:?}, écoutes {:?}",

@@ -128,7 +128,7 @@ impl Ondine {
         // Toute la fenêtre sert à la déplacer ; ce qui est posé après passe devant.
         fenetre::poignee(ui, fenetre, "grande pochette");
         self.molette_volume(ui, etat, fenetre);
-        self.barre_pochette(ui, etat);
+        self.barre_pochette(ui, etat, donnees);
 
         let r = reglages::actuels();
         let avec_spectre = r.spectre_place != ondes::Place::Cache && !r.leger;
@@ -171,12 +171,19 @@ impl Ondine {
     }
 
     /// En haut : ce qui se passe à gauche, les boutons de la fenêtre à droite.
-    fn barre_pochette(&mut self, ui: &mut egui::Ui, etat: &Etat) {
+    fn barre_pochette(&mut self, ui: &mut egui::Ui, etat: &Etat, donnees: &Donnees) {
         let ctx = ui.ctx().clone();
         let zone = ui.max_rect().shrink2(vec2(14.0, 0.0));
         let zone = Rect::from_min_size(zone.min + vec2(0.0, 6.0), vec2(zone.width(), 36.0));
         let texte = if let Some(volume) = self.volume.cible {
             format!("Volume {volume:.0}")
+        } else if let Some(ailleurs) = &donnees.ailleurs {
+            // Court : les boutons de la fenêtre sont juste à côté.
+            let mut nom: String = ailleurs.appareil.chars().take(16).collect();
+            if nom.len() < ailleurs.appareil.len() {
+                nom.push('…');
+            }
+            format!("Sur {nom}")
         } else if etat.bloque(maintenant_ms()) {
             "Titre bloqué".into()
         } else if etat.charge(maintenant_ms()) {
@@ -280,11 +287,12 @@ impl Ondine {
         let droite = rangee.with_min_x(centre.right());
         if droite.width() >= 186.0 {
             let mut ui = mettre(ui, droite, droite_a_gauche);
-            bouton_sortie(&mut ui, f32::INFINITY);
+            bouton_sortie(&mut ui, f32::INFINITY, etat, donnees, actions);
             self.volume(&mut ui, etat);
         } else if droite.width() >= 32.0 {
             // Pas la place d'un curseur : la molette règle le volume partout dans la fenêtre.
-            bouton_sortie(&mut mettre(ui, droite, droite_a_gauche), f32::INFINITY);
+            let mut a_droite = mettre(ui, droite, droite_a_gauche);
+            bouton_sortie(&mut a_droite, f32::INFINITY, etat, donnees, actions);
             let volume = self.volume.cible.unwrap_or(f32::from(etat.volume));
             let icone = Icone::Volume(if volume < 1.0 {
                 0

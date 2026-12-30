@@ -19,9 +19,10 @@
 
 - **Ta bibliothèque** : playlists, titres aimés, albums, écoutes récentes, recherche.
 - **Tes listes** : chercher dans une playlist, la trier, la lire en aléatoire.
-- **Les artistes** : titres, discographie, biographie et chiffres d'écoute.
+- **Les artistes** : titres, discographie, artistes similaires, biographie et chiffres d'écoute.
 - **Le lecteur** : file d'attente, aléatoire, répétition, volume, vue plein écran.
 - **La recherche** retient tes derniers mots et les titres que tu as lancés depuis elle.
+- **Changer d'appareil** : envoyer la musique sur ton téléphone, ta télé ou ton enceinte Spotify, et la ramener.
 - **La multi-sortie** : la même musique sur quatre appareils à la fois, chacun avec son volume.
 - **AirPlay** : un HomePod ou une autre enceinte AirPlay 2 du même réseau, directement depuis Windows.
 - **L'égaliseur** : six bandes et des modèles tout prêts, et le même volume pour tous les titres.
@@ -44,6 +45,8 @@
 | ![Vue plein écran avec le spectre](captures/lecture.png) | ![Réglages : choix du style de la barre de lecture](captures/reglages.png) |
 | **Recherche** | **Multi-sortie** |
 | ![Derniers titres lancés et derniers mots cherchés](captures/recherche.png) | ![Choix des appareils, de leur volume et de leur retard](captures/double.png) |
+| **Changer d'appareil** | **Artistes similaires** |
+| ![Liste des appareils du compte Spotify](captures/appareils.png) | ![Rangée d'artistes proches sur la page d'un artiste](captures/similaires.png) |
 
 **Grande pochette** : un clic sur l'image dans le lecteur, ou F9
 
@@ -147,6 +150,7 @@ cargo test
 | `src/compte.rs` | Connexion et bibliothèque Spotify |
 | `src/soloist.rs` | Dialogue avec Soloist |
 | `src/spectre.rs` | Analyse du son pour le spectre |
+| `src/appareils.rs` | Appareils du compte Spotify |
 | `src/sorties.rs` | Multi-sortie |
 | `src/airplay.rs` | Trouver les enceintes AirPlay et leur envoyer du son |
 | `src/egaliseur.rs` | Égaliseur |
@@ -168,6 +172,11 @@ cargo test
 **Un titre s'arrête après quelques secondes, ou affiche « Titre bloqué ».**
 C'est un problème connu, surtout avec des titres jamais écoutés : la suite n'arrive pas. La cause
 exacte n'est pas connue. Attends un peu ou lance un autre titre.
+
+**Mon téléphone ou ma télé n'est pas dans la liste « Écouter sur ».**
+Spotify ne montre que les appareils allumés et vus récemment : ouvre Spotify dessus, puis clique sur
+la flèche. Quand la musique sort d'un autre appareil, le spectre, l'égaliseur et la multi-sortie
+d'Ondine ne servent plus.
 
 **La multi-sortie ne joue pas, ou fait un écho.**
 Les appareils se cochent dans **Réglages > Son**, ou avec le bouton aux deux enceintes. Si l'un d'eux
