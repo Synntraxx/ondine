@@ -120,10 +120,12 @@ impl Ondine {
             // Le spectre prend la place qui reste, posé sur le bas de la pochette.
             let place = textes.bottom() - droite.min_rect().bottom() - 16.0;
             let hauteur = place.min(cote * 0.28);
-            let cache = reglages::actuels().spectre_place == ondes::Place::Cache;
-            if hauteur > 16.0 && !cache {
+            let r = reglages::actuels();
+            if let Some(forme) = r.forme_du_spectre(r.spectre_plein)
+                && hauteur > 16.0
+            {
                 let spectre = textes.with_min_y(textes.bottom() - hauteur);
-                self.dessiner_spectre(ui, spectre, None);
+                self.dessiner_spectre(ui, spectre, forme, None);
             }
         } else {
             ui.painter().text(
@@ -219,6 +221,6 @@ impl Ondine {
             self.paroles_plein = !self.paroles_plein;
         }
         bouton_sortie(&mut droite, f32::INFINITY, etat, donnees, actions);
-        self.volume(&mut droite, etat);
+        self.volume(&mut droite, etat, false);
     }
 }

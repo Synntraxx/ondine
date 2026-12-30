@@ -84,7 +84,7 @@ fn donnees_soloist() -> Option<PathBuf> {
     })
 }
 
-fn cle_presente() -> bool {
+pub fn cle_presente() -> bool {
     donnees_soloist().is_some_and(|d| d.join("credentials").join("api_key").is_file())
 }
 
@@ -114,7 +114,8 @@ fn installer(racine: &Path, copier: bool, suivre: &dyn Fn(&'static str, f32)) ->
         suivre("Téléchargement de Soloist chez Spotify…", part * 0.9);
     })?;
     suivre("Installation…", 0.92);
-    if mise_a_jour {
+    // Pour réparer aussi : un Soloist resté ouvert ne se laisse pas remplacer.
+    if mise_a_jour || !copier {
         moteur::fermer(racine);
     }
     extraire(&archive, &dossier)?;
@@ -291,12 +292,21 @@ fn enregistrer_cle(racine: &Path, cle: &str) -> Resultat<()> {
 
 // --- L'interface ---
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Etape {
     Installation,
     Cle,
     Identifiant,
     Fini,
+}
+
+/// Une fois Soloist en place, on ne demande que ce qui manque.
+fn apres_installation(cle: bool, client_id: bool) -> Etape {
+    match (cle, client_id) {
+        (false, _) => Etape::Cle,
+        (true, false) => Etape::Identifiant,
+        (true, true) => Etape::Fini,
+    }
 }
 
 pub struct Assistant {
@@ -353,14 +363,10 @@ impl Assistant {
     fn installation(&mut self, ui: &mut egui::Ui) {
         let travail = self.travail.lock().unwrap().clone();
         if travail == Travail::Fini {
-            // Une mise à jour ne redemande que ce qui manque.
-            self.etape = if !self.mise_a_jour || !cle_presente() {
-                Etape::Cle
-            } else if compte::client_id_enregistre().is_none() {
-                Etape::Identifiant
-            } else {
-                Etape::Fini
-            };
+            let client_id = compte::client_id_enregistre().is_some_and(|id| !id.is_empty());
+            self.etape = apres_installation(cle_presente(), client_id);
+            // Le travail est fini : « Changer mes clés » ne doit pas y revenir.
+            *self.travail.lock().unwrap() = Travail::Attente;
             ui.ctx().request_repaint();
             return;
         }
@@ -369,6 +375,12 @@ impl Assistant {
                 ui,
                 "Mettre à jour Ondine",
                 "Ondine est déjà installée sur ce PC.",
+            );
+        } else if !self.copier {
+            entete(
+                ui,
+                "Réparer Ondine",
+                "Soloist, le lecteur, va être remis à neuf.",
             );
         } else {
             entete(
@@ -389,7 +401,7 @@ impl Assistant {
             lien(ui, "Soloist", PAGE_SOLOIST);
             ui.label("(le lecteur officiel) directement chez Spotify ;");
         });
-        ui.label(if self.mise_a_jour {
+        ui.label(if self.mise_a_jour || !self.copier {
             "•  garder tes clés, tes réglages et ta connexion."
         } else {
             "•  te demander ta clé Soloist, puis ton Client ID."
@@ -418,6 +430,8 @@ impl Assistant {
             _ if self.erreur.is_none() => {
                 let texte = if self.mise_a_jour {
                     "Mettre à jour"
+                } else if !self.copier {
+                    "Réparer"
                 } else {
                     "Installer"
                 };
@@ -513,13 +527,15 @@ impl Assistant {
     }
 
     fn fini(&mut self, ui: &mut egui::Ui) {
-        if self.mise_a_jour && compte::deja_connecte() {
-            entete(
-                ui,
-                "Ondine est à jour !",
-                "Tes clés, tes réglages et ta connexion sont toujours là.",
-            );
-            self.bouton_ouvrir(ui);
+        if (self.mise_a_jour || !self.copier) && compte::deja_connecte() {
+            let titre = if self.mise_a_jour {
+                "Ondine est à jour !"
+            } else {
+                "C'est réparé !"
+            };
+            let bas = "Tes clés, tes réglages et ta connexion sont toujours là.";
+            entete(ui, titre, bas);
+            self.boutons_fin(ui);
             return;
         }
         entete(
@@ -537,7 +553,16 @@ impl Assistant {
              privés : sinon l'appli Spotify ne le verra pas.",
         );
         ui.add_space(20.0);
-        self.bouton_ouvrir(ui);
+        self.boutons_fin(ui);
+    }
+
+    fn boutons_fin(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            self.bouton_ouvrir(ui);
+            if pages::bouton_texte(ui, "Changer mes clés", false) {
+                self.aller(Etape::Cle);
+            }
+        });
     }
 
     fn bouton_ouvrir(&mut self, ui: &mut egui::Ui) {
@@ -579,7 +604,7 @@ impl eframe::App for Assistant {
         self.fond.dessiner(ui, None, None);
         let tout = ui.max_rect();
         let haut = tout.with_max_y(tout.top() + 60.0);
-        fenetre::poignee(ui, haut, "barre de l'assistant");
+        fenetre::poignee(ui, haut, "barre de l'assistant", 0.0);
         let mut barre = ui.new_child(
             UiBuilder::new()
                 .max_rect(haut.shrink2(vec2(20.0, 0.0)))
@@ -606,7 +631,7 @@ impl eframe::App for Assistant {
         let mut contenu = ui.new_child(UiBuilder::new().max_rect(zone));
         let ui = &mut contenu;
         ui.spacing_mut().item_spacing.y = 6.0;
-        if !self.mise_a_jour {
+        if !self.mise_a_jour && self.copier {
             progression(ui, self.etape);
         }
         ui.add_space(20.0);
@@ -716,6 +741,13 @@ mod tests {
         // Réparer sur place n'est pas une mise à jour.
         assert!(!deja_installee(&racine, false));
         fs::remove_dir_all(&racine).unwrap();
+    }
+
+    #[test]
+    fn ne_redemande_pas_les_cles() {
+        assert_eq!(apres_installation(true, true), Etape::Fini);
+        assert_eq!(apres_installation(true, false), Etape::Identifiant);
+        assert_eq!(apres_installation(false, true), Etape::Cle);
     }
 
     #[test]

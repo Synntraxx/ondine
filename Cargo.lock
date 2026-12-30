@@ -1787,7 +1787,7 @@ dependencies = [
 
 [[package]]
 name = "lecteur"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "base64",
  "chacha20poly1305",

@@ -7,7 +7,27 @@ const FICHIER: &str = "version";
 type Nouveaute = (Icone, &'static str, &'static str);
 
 /// Les versions, la plus récente en premier. À compléter à chaque publication.
-const VERSIONS: [(&str, &[Nouveaute]); 8] = [
+const VERSIONS: [(&str, &[Nouveaute]); 9] = [
+    (
+        "0.9.5",
+        &[
+            (
+                Icone::Coche(true),
+                "Tes clés restent là",
+                "Relancer après une mise à jour, ou réparer Soloist, ne redemande plus les clés.",
+            ),
+            (
+                Icone::Pochette,
+                "Grande pochette plus pratique",
+                "Le volume se règle à toutes les tailles, et les bords de la fenêtre s'attrapent bien mieux.",
+            ),
+            (
+                Icone::Reglages,
+                "Un spectre par vue",
+                "Page principale, grande pochette et plein écran : à chacun sa forme, dans Réglages > Lecteur.",
+            ),
+        ],
+    ),
     (
         "0.9.4",
         &[

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use super::*;
 use crate::aero::Decor;
 use crate::egaliseur::{self, Egalisation};
-use crate::ondes::{Forme, Place};
+use crate::ondes::{Forme, Place, Vue};
 use crate::raccourcis::{self, Raccourcis};
 use crate::theme::Theme;
 use crate::{maj, moteur, sorties};
@@ -268,6 +268,8 @@ pub struct Reglages {
     pub commandes_cachees: Vec<String>,
     pub spectre_place: Place,
     pub spectre_forme: Forme,
+    pub spectre_pochette: Vue,
+    pub spectre_plein: Vue,
     /// Petites barres à côté de la playlist en cours.
     pub mini_spectre: bool,
     /// Barres de défilement.
@@ -345,6 +347,8 @@ impl Default for Reglages {
             commandes_cachees: Vec::new(),
             spectre_place: Place::default(),
             spectre_forme: Forme::default(),
+            spectre_pochette: Vue::default(),
+            spectre_plein: Vue::default(),
             mini_spectre: true,
             barres: true,
             bordures: true,
@@ -374,6 +378,16 @@ impl Default for Reglages {
 }
 
 impl Reglages {
+    /// La forme du spectre dans une vue, ou rien s'il y est caché.
+    pub fn forme_du_spectre(&self, vue: Vue) -> Option<Forme> {
+        match vue {
+            _ if self.leger => None,
+            Vue::Cache => None,
+            Vue::Forme(forme) => Some(forme),
+            Vue::Pareil => (self.spectre_place != Place::Cache).then_some(self.spectre_forme),
+        }
+    }
+
     /// Le décor du style choisi.
     pub fn paysage(&self) -> Decor {
         match self.theme {
@@ -892,6 +906,7 @@ fn lecteur(ui: &mut egui::Ui, r: &mut Reglages) {
         }
     });
     bloc(ui, "Spectre", |ui| {
+        aide(ui, "Sur la page principale");
         choix(
             ui,
             &mut r.spectre_place,
@@ -910,6 +925,25 @@ fn lecteur(ui: &mut egui::Ui, r: &mut Reglages) {
                     (Forme::Miroir, "Miroir"),
                     (Forme::Vague, "Vague"),
                     (Forme::Points, "Points"),
+                ],
+            );
+        }
+        for (nom, vue) in [
+            ("Dans la grande pochette (F9)", &mut r.spectre_pochette),
+            ("En plein écran (F11)", &mut r.spectre_plein),
+        ] {
+            ui.add_space(8.0);
+            aide(ui, nom);
+            choix(
+                ui,
+                vue,
+                &[
+                    (Vue::Pareil, "Comme la page principale"),
+                    (Vue::Forme(Forme::Barres), "Barres"),
+                    (Vue::Forme(Forme::Miroir), "Miroir"),
+                    (Vue::Forme(Forme::Vague), "Vague"),
+                    (Vue::Forme(Forme::Points), "Points"),
+                    (Vue::Cache, "Caché"),
                 ],
             );
         }
@@ -2004,6 +2038,19 @@ mod tests {
         }
         assert_eq!(r.sorties.len(), SORTIES_MAX);
         assert_eq!(r.sorties[0].volume, 70.0);
+    }
+
+    #[test]
+    fn un_spectre_par_vue() {
+        // Sans rien toucher, tout suit la page principale.
+        let texte = r#"{"spectre_forme":"Vague","spectre_place":"Petit"}"#;
+        let mut r: Reglages = serde_json::from_str(texte).unwrap();
+        assert_eq!(r.forme_du_spectre(r.spectre_plein), Some(Forme::Vague));
+        r.spectre_plein = Vue::Forme(Forme::Points);
+        r.spectre_place = Place::Cache;
+        let r: Reglages = serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap();
+        assert_eq!(r.forme_du_spectre(r.spectre_plein), Some(Forme::Points));
+        assert_eq!(r.forme_du_spectre(r.spectre_pochette), None);
     }
 
     #[test]

@@ -27,11 +27,11 @@
 - **AirPlay** : un HomePod ou une autre enceinte AirPlay 2 du même réseau, directement depuis Windows.
 - **L'égaliseur** : six bandes et des modèles tout prêts, et le même volume pour tous les titres.
 - **Les paroles** : elles défilent avec la musique, aussi en plein écran.
-- **La grande pochette** : l'image et le spectre dans toute la fenêtre, qui peut devenir toute petite à côté d'un jeu (F9).
+- **La grande pochette** : l'image et le spectre dans toute la fenêtre, qui peut devenir toute petite à côté d'un jeu (F9). Le volume y reste sous la main.
 - **Le mini lecteur** : une petite plaque de verre, toujours devant les autres fenêtres.
 - **Le minuteur de sommeil** : dans 30 minutes, à la fin du titre ou tous les soirs à 23 h.
 - **Les raccourcis clavier** : ils marchent depuis n'importe quelle application.
-- **Un spectre animé** qui suit vraiment le son.
+- **Un spectre animé** qui suit vraiment le son, avec sa propre forme sur la page principale, la grande pochette et le plein écran.
 - **Le verre liquide** : lecteur, menus et boutons laissent voir ce qui passe dessous.
 - **Quatre styles** : le verre liquide, Frutiger Aero, Minecraft et GTA VI, avec trois décors animés pour chacun des trois derniers.
 - **Ton style** : couleur, fond, police, cinq barres de lecture, forme du spectre, colonnes à réduire.

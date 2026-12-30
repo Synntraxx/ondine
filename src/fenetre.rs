@@ -4,14 +4,52 @@ use eframe::egui::{CursorIcon, Id, ResizeDirection, ViewportCommand};
 
 use super::*;
 
+/// Épaisseur des bords qui changent la taille de la fenêtre.
+pub const BORD: f32 = 5.0;
+
+/// De quel bord de la fenêtre s'agit-il ? None au milieu.
+fn cote(souris: Pos2, zone: Rect, bord: f32) -> Option<ResizeDirection> {
+    if zone.shrink(bord).contains(souris) {
+        return None;
+    }
+    // Les coins débordent sur les côtés : ils sont plus faciles à attraper.
+    let coin = bord * 2.5;
+    let pres = |marge: f32| {
+        (
+            souris.x < zone.left() + marge,
+            souris.x > zone.right() - marge,
+            souris.y < zone.top() + marge,
+            souris.y > zone.bottom() - marge,
+        )
+    };
+    Some(match pres(coin) {
+        (true, _, true, _) => ResizeDirection::NorthWest,
+        (_, true, true, _) => ResizeDirection::NorthEast,
+        (true, _, _, true) => ResizeDirection::SouthWest,
+        (_, true, _, true) => ResizeDirection::SouthEast,
+        _ => match pres(bord) {
+            (true, ..) => ResizeDirection::West,
+            (_, true, ..) => ResizeDirection::East,
+            (_, _, true, _) => ResizeDirection::North,
+            _ => ResizeDirection::South,
+        },
+    })
+}
+
 /// Zone qui sert à déplacer la fenêtre. À poser avant les boutons : ils passent devant.
-pub fn poignee(ui: &egui::Ui, zone: Rect, nom: &str) {
+/// `bord` : l'épaisseur laissée à `redimensionner`, 0 si la taille ne change pas.
+pub fn poignee(ui: &egui::Ui, zone: Rect, nom: &str, bord: f32) {
     let ctx = ui.ctx();
     let poignee = ui.interact(zone, Id::unique(nom), Sense::click_and_drag());
+    let agrandie = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+    // Un geste parti du bord change la taille : il ne doit pas aussi déplacer la fenêtre.
+    let au_bord = !agrandie
+        && ctx
+            .input(|i| Some((i.pointer.press_origin()?, i.content_rect())))
+            .is_some_and(|(souris, fenetre)| cote(souris, fenetre, bord).is_some());
     if poignee.double_clicked() {
-        let agrandie = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
         ctx.send_viewport_cmd(ViewportCommand::Maximized(!agrandie));
-    } else if poignee.drag_started() {
+    } else if poignee.drag_started() && !au_bord {
         verre::debloquer_deplacement();
         ctx.send_viewport_cmd(ViewportCommand::StartDrag);
     }
@@ -30,7 +68,7 @@ pub fn barre_titre(
     let zone = ui.max_rect();
     let ctx = ui.ctx().clone();
     let agrandie = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-    poignee(ui, zone, "barre du haut");
+    poignee(ui, zone, "barre du haut", BORD);
 
     let chemin = zone.with_max_x(zone.right() - 520.0);
     let mut gauche = ui.new_child(
@@ -122,6 +160,87 @@ pub fn barre_titre(
     );
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn les_bords_s_attrapent() {
+        let zone = Rect::from_min_size(Pos2::ZERO, vec2(320.0, 430.0));
+        let vu = |x, y| cote(pos2(x, y), zone, 9.0);
+        assert_eq!(vu(160.0, 200.0), None);
+        assert_eq!(vu(8.0, 200.0), Some(ResizeDirection::West));
+        assert_eq!(vu(312.0, 200.0), Some(ResizeDirection::East));
+        assert_eq!(vu(160.0, 1.0), Some(ResizeDirection::North));
+        assert_eq!(vu(160.0, 429.0), Some(ResizeDirection::South));
+        // Un coin s'attrape aussi un peu plus loin, le long du bord.
+        assert_eq!(vu(300.0, 428.0), Some(ResizeDirection::SouthEast));
+        assert_eq!(vu(2.0, 20.0), Some(ResizeDirection::NorthWest));
+        // Sans bord, rien ne change la taille.
+        assert_eq!(cote(pos2(1.0, 200.0), zone, 0.0), None);
+    }
+
+    /// Rejoue un geste, une liste d'endroits par image, et rend ce que la fenêtre a reçu.
+    fn geste(images: &[&[(f32, bool)]]) -> Vec<ViewportCommand> {
+        let ctx = egui::Context::default();
+        let zone = Rect::from_min_size(Pos2::ZERO, vec2(420.0, 560.0));
+        let mut recues = Vec::new();
+        let mut enfonce = false;
+        for (i, endroits) in images.iter().enumerate() {
+            let mut entree = egui::RawInput {
+                screen_rect: Some(zone),
+                time: Some(i as f64 * 0.5),
+                ..Default::default()
+            };
+            for (x, appui) in *endroits {
+                let pos = pos2(*x, 300.0);
+                entree.events.push(egui::Event::PointerMoved(pos));
+                if *appui != enfonce {
+                    enfonce = *appui;
+                    entree.events.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: enfonce,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+            }
+            let mut sortie = ctx.run_ui(entree, |ui| {
+                poignee(ui, zone, "essai", 9.0);
+                redimensionner(ui.ctx(), 9.0);
+            });
+            sortie.textures_delta.clear();
+            for vue in std::mem::take(&mut sortie.viewport_output).into_values() {
+                let gestes = |c: &ViewportCommand| !matches!(c, ViewportCommand::SetTheme(_));
+                recues.extend(vue.commands.into_iter().filter(gestes));
+            }
+        }
+        recues
+    }
+
+    #[test]
+    fn changer_la_taille_ne_deplace_pas() {
+        let taille = [ViewportCommand::BeginResize(ResizeDirection::East)];
+        // Un geste vif : l'appui et le mouvement arrivent dans la même image.
+        let vif = geste(&[&[], &[(415.0, false)], &[(415.0, true), (380.0, true)], &[]]);
+        assert_eq!(vif, taille);
+        // Un appui long, sans bouger, puis un mouvement.
+        let long = geste(&[
+            &[],
+            &[(413.0, false)],
+            &[(413.0, true)],
+            &[],
+            &[],
+            &[],
+            &[(350.0, true)],
+        ]);
+        assert_eq!(long, taille);
+        // Au milieu, on déplace.
+        let milieu = geste(&[&[], &[(200.0, false)], &[(200.0, true)], &[(240.0, true)]]);
+        assert_eq!(milieu, [ViewportCommand::StartDrag]);
+    }
+}
+
 /// Photo de profil ronde, ou silhouette s'il n'y en a pas.
 pub fn avatar(ui: &egui::Ui, url: Option<&str>, zone: Rect) {
     ui.painter()
@@ -142,40 +261,29 @@ pub fn avatar(ui: &egui::Ui, url: Option<&str>, zone: Rect) {
     }
 }
 /// Sans la bande de Windows, c'est à nous de gérer les bords de la fenêtre.
-pub fn redimensionner(ctx: &egui::Context) {
-    const BORD: f32 = 5.0;
+pub fn redimensionner(ctx: &egui::Context, bord: f32) {
     if ctx.input(|i| i.viewport().maximized.unwrap_or(false)) {
         return;
     }
-    let (Some(souris), zone, clic) = ctx.input(|i| {
+    let (souris, zone, clic) = ctx.input(|i| {
+        let clic = i.pointer.primary_pressed();
+        // L'endroit du clic, et pas celui de la souris : un geste vif a déjà quitté le bord.
+        let depart = i.pointer.press_origin().filter(|_| clic);
         (
-            i.pointer.hover_pos(),
+            depart.or(i.pointer.hover_pos()),
             i.content_rect(),
-            i.pointer.primary_pressed(),
+            depart.is_some(),
         )
-    }) else {
+    });
+    let Some(sens) = souris.and_then(|souris| cote(souris, zone, bord)) else {
         return;
     };
-    let (gauche, droite) = (
-        souris.x < zone.left() + BORD,
-        souris.x > zone.right() - BORD,
-    );
-    let (haut, bas) = (
-        souris.y < zone.top() + BORD,
-        souris.y > zone.bottom() - BORD,
-    );
-    let (sens, curseur) = match (gauche, droite, haut, bas) {
-        (true, _, true, _) => (ResizeDirection::NorthWest, CursorIcon::ResizeNwSe),
-        (_, true, true, _) => (ResizeDirection::NorthEast, CursorIcon::ResizeNeSw),
-        (true, _, _, true) => (ResizeDirection::SouthWest, CursorIcon::ResizeNeSw),
-        (_, true, _, true) => (ResizeDirection::SouthEast, CursorIcon::ResizeNwSe),
-        (true, ..) => (ResizeDirection::West, CursorIcon::ResizeHorizontal),
-        (_, true, ..) => (ResizeDirection::East, CursorIcon::ResizeHorizontal),
-        (_, _, true, _) => (ResizeDirection::North, CursorIcon::ResizeVertical),
-        (_, _, _, true) => (ResizeDirection::South, CursorIcon::ResizeVertical),
-        _ => return,
-    };
-    ctx.set_cursor_icon(curseur);
+    ctx.set_cursor_icon(match sens {
+        ResizeDirection::NorthWest | ResizeDirection::SouthEast => CursorIcon::ResizeNwSe,
+        ResizeDirection::NorthEast | ResizeDirection::SouthWest => CursorIcon::ResizeNeSw,
+        ResizeDirection::West | ResizeDirection::East => CursorIcon::ResizeHorizontal,
+        ResizeDirection::North | ResizeDirection::South => CursorIcon::ResizeVertical,
+    });
     if clic {
         verre::debloquer_deplacement();
         ctx.send_viewport_cmd(ViewportCommand::BeginResize(sens));

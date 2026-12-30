@@ -321,7 +321,7 @@ impl Ondine {
             let bord = if style.flottant() { 1.5 } else { 0.0 };
             let place = tout.shrink(bord).with_min_y(tout.top() + 8.0);
             let rayon = (style.arrondi() - bord).max(0.0);
-            self.dessiner_spectre(ui, place, Some(rayon));
+            self.dessiner_spectre(ui, place, r.spectre_forme, Some(rayon));
         }
         let position = self.position(etat);
         // De la place en haut pour la ligne de progression, sauf si elle est au milieu.
@@ -444,7 +444,7 @@ impl Ondine {
                 Action::Ouvrir(Page::Paroles)
             });
         }
-        self.volume(&mut reglages, etat);
+        self.volume(&mut reglages, etat, false);
         reglages.add_space(8.0);
         // Quand ça joue ailleurs, ni le temps ni le spectre d'ici n'ont de sens.
         if let Some(ailleurs) = &donnees.ailleurs {
@@ -493,7 +493,7 @@ impl Ondine {
         let largeur = reglages.available_width().min(96.0);
         if largeur > 30.0 && place_spectre == ondes::Place::Petit && !reglages::leger() {
             let (zone, _) = reglages.allocate_exact_size(vec2(largeur, 30.0), Sense::hover());
-            self.dessiner_spectre(ui, zone, None);
+            self.dessiner_spectre(ui, zone, r.spectre_forme, None);
         }
     }
 
@@ -630,9 +630,14 @@ impl Ondine {
         position
     }
 
-    fn dessiner_spectre(&self, ui: &egui::Ui, zone: Rect, entier: Option<f32>) {
+    fn dessiner_spectre(
+        &self,
+        ui: &egui::Ui,
+        zone: Rect,
+        forme: ondes::Forme,
+        entier: Option<f32>,
+    ) {
         if !reglages::leger() {
-            let forme = reglages::actuels().spectre_forme;
             ondes::peindre(ui, zone, &self.niveaux, forme, self.fond.couleur(), entier);
         }
     }
@@ -642,7 +647,14 @@ impl Ondine {
         let r = reglages::actuels();
         let visible = !r.leger
             && !visibilite::endormie()
-            && (r.spectre_place != ondes::Place::Cache || r.mini_spectre);
+            && (r.mini_spectre
+                || if self.plein_ecran {
+                    r.forme_du_spectre(r.spectre_plein).is_some()
+                } else if self.pochette.is_some() {
+                    r.forme_du_spectre(r.spectre_pochette).is_some()
+                } else {
+                    r.spectre_place != ondes::Place::Cache
+                });
         let (temps, dt) = ui.input(|i| (i.time, i.stable_dt.min(0.1)));
         // S'il ne se voit nulle part, le son n'est plus écouté du tout.
         self.niveaux = *self.spectre.animer(etat.en_lecture && visible, temps, dt);
@@ -702,11 +714,15 @@ impl Ondine {
         ctx.request_repaint_after(IMAGE);
     }
 
-    fn volume(&mut self, ui: &mut egui::Ui, etat: &Etat) {
+    /// `etire` : le curseur prend toute la largeur qui reste.
+    fn volume(&mut self, ui: &mut egui::Ui, etat: &Etat, etire: bool) {
         // On montre la cible : le curseur répond tout de suite, le son suit en douceur.
         let mut volume = self.volume.cible.unwrap_or(f32::from(etat.volume));
         // Plus court dans une petite fenêtre, pour ne pas pousser le temps sur les boutons.
-        ui.spacing_mut().slider_width = if ui.available_width() < 260.0 {
+        ui.spacing_mut().slider_width = if etire {
+            // Moins le chiffre, l'icône et les espaces.
+            ui.available_width() - 56.0 - 3.0 * ui.spacing().item_spacing.x
+        } else if ui.available_width() < 260.0 {
             76.0
         } else {
             110.0
@@ -1082,9 +1098,15 @@ impl Ondine {
         }
 
         if panne.is_some() {
-            if pages::bouton_texte(ui, "Réparer", true) {
-                actions.push(Action::Reparer);
-            }
+            ui.horizontal(|ui| {
+                let cle = installation::cle_presente();
+                if cle && pages::bouton_texte(ui, "Relancer Soloist", true) {
+                    actions.push(Action::RelancerSoloist);
+                }
+                if pages::bouton_texte(ui, "Réparer", !cle) {
+                    actions.push(Action::Reparer);
+                }
+            });
             ui.add_space(12.0);
         }
 
@@ -1288,7 +1310,7 @@ impl eframe::App for Ondine {
             self.vue_pochette(ui, &etat, &donnees, &mut actions);
             notifs::dessiner(ui.ctx(), &mut self.maj_plus_tard, &mut actions);
             drop(donnees);
-            fenetre::redimensionner(ui.ctx());
+            fenetre::redimensionner(ui.ctx(), pochette::BORD);
             if actions.iter().any(|a| matches!(a, Action::Ouvrir(_))) {
                 self.basculer_pochette(ui.ctx());
             }
@@ -1487,7 +1509,7 @@ impl eframe::App for Ondine {
 
         // On libère les données avant d'agir : les actions en ont besoin aussi.
         drop(donnees);
-        fenetre::redimensionner(ui.ctx());
+        fenetre::redimensionner(ui.ctx(), fenetre::BORD);
         for action in actions {
             self.executer(ui.ctx(), action, &etat.nom_appareil);
         }

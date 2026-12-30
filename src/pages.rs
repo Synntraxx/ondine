@@ -119,7 +119,7 @@ pub fn bibliotheque(
     // Sans le logo, tout remonte : la recherche s'aligne sur la barre du haut.
     let hauteur = if reglages.logo { 60.0 } else { 12.0 };
     let haut = Rect::from_min_size(zone.min, vec2(zone.width(), hauteur));
-    fenetre::poignee(ui, haut, "logo");
+    fenetre::poignee(ui, haut, "logo", fenetre::BORD);
     vol::colonne(zone.with_max_y(zone.bottom() - defilement::sous_lecteur(ui, zone.bottom())));
     if reglages.logo {
         let place = haut.left_center();
@@ -238,7 +238,7 @@ pub fn bibliotheque_reduite(
     let zone = ui.max_rect();
     let reglages = reglages::actuels();
     let haut = zone.with_max_y(zone.top() + 64.0);
-    fenetre::poignee(ui, haut, "logo");
+    fenetre::poignee(ui, haut, "logo", fenetre::BORD);
     vol::colonne(zone.with_max_y(zone.bottom() - defilement::sous_lecteur(ui, zone.bottom())));
     bouton_volet(ui, haut.center(), true, true);
     ui.add_space(64.0);

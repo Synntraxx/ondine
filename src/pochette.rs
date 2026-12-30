@@ -5,11 +5,23 @@ use eframe::egui::{ViewportCommand, epaint::Shadow};
 
 use super::*;
 
-pub const MINIMUM: Vec2 = vec2(320.0, 400.0);
+pub const MINIMUM: Vec2 = vec2(320.0, 430.0);
 const FICHIER: &str = "pochette";
 /// Hauteur de la barre du haut, puis du titre, de la progression et des boutons.
 const BARRE: f32 = 44.0;
 const COMMANDES: f32 = 142.0;
+/// Le volume, sous les boutons quand il ne tient pas à côté d'eux.
+const VOLUME: f32 = 32.0;
+/// Bords qui changent la taille : larges, rien d'autre ne s'y trouve.
+pub const BORD: f32 = 9.0;
+
+fn etroit(largeur: f32) -> bool {
+    largeur < 228.0 + 2.0 * 186.0
+}
+
+fn hauteur_commandes(largeur: f32) -> f32 {
+    COMMANDES + if etroit(largeur) { VOLUME } else { 0.0 }
+}
 
 /// Où vont la pochette, le spectre et les commandes.
 #[derive(Debug)]
@@ -26,13 +38,13 @@ fn places(zone: Rect, spectre: bool) -> Places {
         pos2(zone.left() + marge, zone.top() + BARRE),
         pos2(zone.right() - marge, zone.bottom() - 14.0),
     );
-    if zone.width() > zone.height() * 1.25 {
-        const ECART: f32 = 32.0;
-        let cote = (dedans.height() - 10.0).min(dedans.width() - ECART - 284.0);
+    const ECART: f32 = 32.0;
+    let cote = (dedans.height() - 10.0).min(dedans.width() - ECART - 284.0);
+    if zone.width() > zone.height() * 1.25 && cote >= COMMANDES + VOLUME + 40.0 {
         let coin = pos2(dedans.left(), dedans.center().y - cote / 2.0);
         let pochette = Rect::from_min_size(coin, Vec2::splat(cote));
         let droite = dedans.with_min_x(pochette.right() + ECART);
-        let commandes = droite.with_min_y(pochette.bottom() - COMMANDES);
+        let commandes = droite.with_min_y(pochette.bottom() - hauteur_commandes(droite.width()));
         let haut = commandes.top() - 18.0;
         let hauteur = (cote * 0.4).min(haut - pochette.top());
         return Places {
@@ -41,7 +53,7 @@ fn places(zone: Rect, spectre: bool) -> Places {
             commandes,
         };
     }
-    let commandes = dedans.with_min_y(dedans.bottom() - COMMANDES);
+    let commandes = dedans.with_min_y(dedans.bottom() - hauteur_commandes(dedans.width()));
     let libre = commandes.top() - dedans.top() - 14.0;
     // Le spectre garde toujours un peu de place, et prend ce que la pochette laisse.
     let garde = if spectre {
@@ -126,13 +138,13 @@ impl Ondine {
             aero::panneau(ui.painter(), fenetre.shrink(7.0));
         }
         // Toute la fenêtre sert à la déplacer ; ce qui est posé après passe devant.
-        fenetre::poignee(ui, fenetre, "grande pochette");
+        fenetre::poignee(ui, fenetre, "grande pochette", BORD);
         self.molette_volume(ui, etat, fenetre);
         self.barre_pochette(ui, etat, donnees);
 
         let r = reglages::actuels();
-        let avec_spectre = r.spectre_place != ondes::Place::Cache && !r.leger;
-        let places = places(fenetre, avec_spectre);
+        let forme = r.forme_du_spectre(r.spectre_pochette);
+        let places = places(fenetre, forme.is_some());
         let Some(morceau) = &etat.morceau else {
             let milieu = places.pochette.center();
             let police = titre(22.0);
@@ -164,8 +176,8 @@ impl Ondine {
         let image = ui.interact(places.pochette, id, Sense::click());
         menus::morceau(&image, morceau, None, donnees, actions);
         peindre_pochette(ui, morceau.pochette.as_deref(), places.pochette, ARRONDI);
-        if avec_spectre && places.spectre.height() > 12.0 {
-            self.dessiner_spectre(ui, places.spectre, None);
+        if let Some(forme) = forme.filter(|_| places.spectre.height() > 12.0) {
+            self.dessiner_spectre(ui, places.spectre, forme, None);
         }
         self.commandes_pochette(ui, etat, morceau, donnees, actions, places.commandes);
     }
@@ -280,33 +292,23 @@ impl Ondine {
             ecrire(ui, pos2(x, y), cote, &temps, police, theme::discret());
         }
 
-        let rangee = zone.with_min_y(zone.bottom() - 54.0);
+        let rangee = Rect::from_x_y_ranges(
+            zone.x_range(),
+            zone.top() + COMMANDES - 54.0..=zone.top() + COMMANDES,
+        );
         let centre = Rect::from_center_size(rangee.center(), vec2(228.0, 48.0));
         let mut boutons = ui.new_child(UiBuilder::new().max_rect(centre));
         self.boutons(&mut boutons, etat);
-        let droite = rangee.with_min_x(centre.right());
-        if droite.width() >= 186.0 {
-            let mut ui = mettre(ui, droite, droite_a_gauche);
-            bouton_sortie(&mut ui, f32::INFINITY, etat, donnees, actions);
-            self.volume(&mut ui, etat);
-        } else if droite.width() >= 32.0 {
-            // Pas la place d'un curseur : la molette règle le volume partout dans la fenêtre.
-            let mut a_droite = mettre(ui, droite, droite_a_gauche);
-            bouton_sortie(&mut a_droite, f32::INFINITY, etat, donnees, actions);
-            let volume = self.volume.cible.unwrap_or(f32::from(etat.volume));
-            let icone = Icone::Volume(if volume < 1.0 {
-                0
-            } else {
-                1 + u8::from(volume >= 50.0)
-            });
-            let mut ui = mettre(ui, rangee.with_max_x(centre.left()), gauche_a_droite);
-            ui.add_enabled_ui(etat.connecte, |ui| {
-                let aide = "Couper ou remettre le son. La molette règle le volume.";
-                if bouton(ui, icone, 32.0, None, theme::texte(), aide) {
-                    self.basculer_muet(volume);
-                }
-            });
-        }
+        // Le volume : à côté des boutons s'il y a la place, sinon dessous, sur toute la largeur.
+        let etroit = etroit(zone.width());
+        let place = if etroit {
+            zone.with_min_y(rangee.bottom())
+        } else {
+            rangee.with_min_x(centre.right())
+        };
+        let mut ui = mettre(ui, place, droite_a_gauche);
+        bouton_sortie(&mut ui, f32::INFINITY, etat, donnees, actions);
+        self.volume(&mut ui, etat, etroit);
     }
 }
 
@@ -318,14 +320,15 @@ mod tests {
     fn tout_tient_a_toutes_les_tailles() {
         for taille in [
             MINIMUM,
-            vec2(420.0, 400.0),
-            vec2(500.0, 400.0),
-            vec2(501.0, 400.0),
+            vec2(420.0, 430.0),
+            vec2(537.0, 430.0),
+            vec2(538.0, 430.0),
+            vec2(620.0, 430.0),
             vec2(670.0, 760.0),
             vec2(320.0, 1400.0),
             vec2(1240.0, 760.0),
             vec2(2560.0, 1400.0),
-            vec2(2560.0, 400.0),
+            vec2(2560.0, 430.0),
         ] {
             for spectre in [false, true] {
                 let zone = Rect::from_min_size(Pos2::ZERO, taille);

@@ -7,9 +7,9 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use crate::{egaliseur, reglages};
+use crate::{egaliseur, installation, maj, reglages};
 use sysinfo::{Process, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 /// Pas de fenêtre de terminal pour Soloist.
@@ -25,8 +25,29 @@ pub fn lancement() -> u32 {
     LANCEMENT.load(Ordering::SeqCst)
 }
 
+/// Combien de fois de suite Soloist peut s'arrêter avant qu'on parle de panne.
+const ESSAIS: u32 = 4;
+
+/// S'il s'arrête tout seul, à quel essai en est-on ? None : on abandonne.
+fn essai_suivant(essai: u32, code: i32, duree: Duration) -> Option<u32> {
+    // Expiré : le relancer ne sert à rien.
+    if code == 10 {
+        return None;
+    }
+    // Il a bien marché un moment : on repart de zéro.
+    let essai = if duree > Duration::from_secs(60) {
+        1
+    } else {
+        essai + 1
+    };
+    (essai < ESSAIS).then_some(essai)
+}
+
 /// Lance Soloist. En cas d'échec, l'interface affiche qu'il ne démarre pas.
-fn lancer(chemin: &Path) {
+///
+/// Un seul Soloist peut tourner à la fois : si le précédent finit de se fermer, celui-ci s'arrête
+/// aussitôt. On réessaie donc un peu avant de parler de panne.
+fn lancer(chemin: &Path, essai: u32) {
     let numero = LANCEMENT.fetch_add(1, Ordering::SeqCst) + 1;
     ARRET.store(0, Ordering::Relaxed);
     let mut commande = Command::new(chemin);
@@ -42,14 +63,36 @@ fn lancer(chemin: &Path) {
         .creation_flags(SANS_FENETRE)
         .spawn();
     if let Ok(mut soloist) = lance {
+        let chemin = chemin.to_path_buf();
+        let debut = Instant::now();
         thread::spawn(move || {
-            // Arrêté par nous pour être relancé : ce n'est pas une panne.
-            if let Ok(etat) = soloist.wait()
-                && lancement() == numero
-            {
-                ARRET.store(etat.code().unwrap_or(0), Ordering::Relaxed);
+            let Ok(etat) = soloist.wait() else { return };
+            // Arrêté par nous : ce n'est pas une panne.
+            if lancement() != numero {
+                return;
+            }
+            let code = etat.code().unwrap_or(0);
+            let Some(essai) = essai_suivant(essai, code, debut.elapsed()) else {
+                ARRET.store(code, Ordering::Relaxed);
+                return;
+            };
+            thread::sleep(Duration::from_secs(u64::from(essai)));
+            if lancement() == numero {
+                lancer(&chemin, essai);
             }
         });
+    }
+}
+
+/// Ferme tous les Soloist de ce dossier, et attend qu'ils aient vraiment disparu.
+fn arreter(chemin: &Path) {
+    LANCEMENT.fetch_add(1, Ordering::SeqCst);
+    for _ in 0..50 {
+        let Some(systeme) = lister() else { return };
+        if processus(&systeme, chemin).map(Process::kill).count() == 0 {
+            return;
+        }
+        thread::sleep(Duration::from_millis(100));
     }
 }
 
@@ -59,16 +102,8 @@ pub fn relancer() {
         let Some(chemin) = trouver_soloist() else {
             return;
         };
-        LANCEMENT.fetch_add(1, Ordering::SeqCst);
-        for _ in 0..50 {
-            let Some(systeme) = lister() else { return };
-            let restants = processus(&systeme, &chemin).map(Process::kill).count();
-            if restants == 0 {
-                break;
-            }
-            thread::sleep(Duration::from_millis(100));
-        }
-        lancer(&chemin);
+        arreter(&chemin);
+        lancer(&chemin, 0);
     });
 }
 
@@ -77,7 +112,10 @@ pub fn panne() -> Option<&'static str> {
     match ARRET.load(Ordering::Relaxed) {
         0 => None,
         10 => Some("Cette version de Soloist a expiré : il faut la mettre à jour."),
-        _ => Some("Soloist s'est arrêté. Sa clé manque peut-être."),
+        _ if !installation::cle_presente() => {
+            Some("Il manque la clé de Soloist : clique sur « Réparer » pour la mettre.")
+        }
+        _ => Some("Soloist s'est arrêté. Relance-le ; s'il s'arrête encore, répare-le."),
     }
 }
 
@@ -92,10 +130,29 @@ impl Moteur {
         let Some(chemin) = trouver_soloist() else {
             return Self { chemin: None };
         };
-        // Déjà lancé (à la main, ou resté ouvert) : on le reprend au lieu d'en ouvrir un second.
-        let deja_lance = lister().is_some_and(|s| processus(&s, &chemin).next().is_some());
-        if !deja_lance {
-            lancer(&chemin);
+        let tourne = |chemin: &Path| lister().is_some_and(|s| processus(&s, chemin).count() > 0);
+        if maj::apres_une_autre() {
+            // Celui de l'Ondine précédente est peut-être en train de se fermer : le reprendre
+            // laisserait Ondine sans lecteur.
+            arreter(&chemin);
+            lancer(&chemin, 0);
+        } else if !tourne(&chemin) {
+            lancer(&chemin, 0);
+        } else {
+            // Déjà lancé (à la main, ou resté ouvert) : on le reprend au lieu d'en ouvrir un
+            // second. Sauf s'il était en train de se fermer.
+            let (chemin, numero) = (chemin.clone(), lancement());
+            thread::spawn(move || {
+                for _ in 0..20 {
+                    thread::sleep(Duration::from_millis(500));
+                    if lancement() != numero {
+                        return;
+                    }
+                    if !tourne(&chemin) {
+                        return lancer(&chemin, 0);
+                    }
+                }
+            });
         }
         Self {
             chemin: Some(chemin),
@@ -110,6 +167,8 @@ impl Moteur {
 impl Drop for Moteur {
     fn drop(&mut self) {
         egaliseur::quitter();
+        // Sa fin est voulue : il ne faut pas le relancer.
+        LANCEMENT.fetch_add(1, Ordering::SeqCst);
         if let (Some(chemin), Some(systeme)) = (&self.chemin, lister()) {
             for p in processus(&systeme, chemin) {
                 p.kill();
@@ -201,4 +260,21 @@ pub fn suivre_memoire(soloist: Option<PathBuf>) -> Arc<AtomicU64> {
         }
     });
     total
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn insiste_avant_de_parler_de_panne() {
+        let court = Duration::from_secs(1);
+        assert_eq!(essai_suivant(0, 1, court), Some(1));
+        assert_eq!(essai_suivant(2, 1, court), Some(3));
+        assert_eq!(essai_suivant(3, 1, court), None);
+        // Il marchait bien depuis longtemps.
+        assert_eq!(essai_suivant(3, 1, Duration::from_secs(600)), Some(1));
+        // Expiré.
+        assert_eq!(essai_suivant(0, 10, court), None);
+    }
 }

@@ -25,6 +25,16 @@ pub enum Place {
     Entier,
 }
 
+/// Le spectre de la grande pochette ou du plein écran.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Vue {
+    /// Le même que sur la page principale.
+    #[default]
+    Pareil,
+    Forme(Forme),
+    Cache,
+}
+
 /// Niveau entre deux bandes, pour dessiner plus de barres qu'on n'en mesure. `part` : de 0 à 1.
 fn niveau(niveaux: &Niveaux, part: f32) -> f32 {
     let x = part.clamp(0.0, 1.0) * (BANDES - 1) as f32;

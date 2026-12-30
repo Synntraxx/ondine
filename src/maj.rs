@@ -250,13 +250,20 @@ pub fn relancer() -> io::Result<()> {
         .map(drop)
 }
 
+/// L'Ondine qui a ouvert celle-ci avec « Relancer ».
+fn precedente() -> Option<u32> {
+    std::env::args().find_map(|a| a.strip_prefix("--apres=")?.parse().ok())
+}
+
+pub fn apres_une_autre() -> bool {
+    precedente().is_some()
+}
+
 /// Attend la fin de l'Ondine précédente : en se fermant, elle arrête Soloist.
 pub fn attendre_la_precedente() {
-    let precedente =
-        std::env::args().find_map(|a| a.strip_prefix("--apres=").and_then(|pid| pid.parse().ok()));
-    let Some(pid) = precedente else { return };
+    let Some(pid) = precedente() else { return };
     let debut = Instant::now();
-    while moteur::existe(pid) && debut.elapsed() < Duration::from_secs(10) {
+    while moteur::existe(pid) && debut.elapsed() < Duration::from_secs(20) {
         thread::sleep(Duration::from_millis(100));
     }
 }
