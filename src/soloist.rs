@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tungstenite::Message;
 
+use crate::ordre::{Commande, Entree, Ordre};
+
 const ADRESSE: &str = "127.0.0.1:9090";
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -55,7 +57,10 @@ pub struct Etat {
     pub en_lecture: bool,
     pub morceau: Option<Morceau>,
     pub volume: u8,
+    /// La file d'attente, dans l'ordre voulu.
     pub file: Vec<Morceau>,
+    /// Partagé : l'état est copié à chaque image.
+    ordre: Arc<Ordre>,
     /// Morceaux déjà passés, du plus récent au plus ancien.
     pub historique: Vec<Morceau>,
     pub aleatoire: bool,
@@ -92,6 +97,42 @@ impl Etat {
         let ecoule = maintenant_ms.saturating_sub(self.position_date_ms) as f64 * self.vitesse;
         let duree = self.morceau.as_ref().map_or(0, |m| m.duree_ms);
         (self.position_ms + ecoule.max(0.0) as u64).min(duree)
+    }
+
+    /// Change l'ordre de la file, et ce qu'on en montre.
+    fn ordonner<T>(&mut self, geste: impl FnOnce(&mut Ordre) -> T) -> T {
+        let resultat = geste(Arc::make_mut(&mut self.ordre));
+        self.file = self.ordre.file();
+        resultat
+    }
+
+    fn changer_morceau(&mut self, morceau: Option<Morceau>) {
+        let uri = |m: &Option<Morceau>| m.as_ref().map(|m| m.uri.clone()).unwrap_or_default();
+        let (avant, apres) = (uri(&self.morceau), uri(&morceau));
+        self.morceau = morceau;
+        if !apres.is_empty() && avant != apres {
+            self.ordonner(|o| o.nouveau_morceau(&apres));
+        }
+    }
+
+    /// Ce qu'il faut demander à Soloist pour qu'il suive l'ordre voulu.
+    fn guider(&mut self, maintenant_ms: u64) -> Option<Value> {
+        if !self.ordre.actif() {
+            return None;
+        }
+        let duree = self.morceau.as_ref().map_or(0, |m| m.duree_ms);
+        let reste = (self.en_lecture && duree > 0)
+            .then(|| duree.saturating_sub(self.position_ms(maintenant_ms)));
+        let commande = Arc::make_mut(&mut self.ordre).guider(maintenant_ms, reste);
+        if !self.ordre.actif() {
+            self.file = self.ordre.file();
+        }
+        Some(match commande? {
+            Commande::Ajouter(uri) => {
+                json!({ "type": "command", "command": "add_to_queue", "uri": uri })
+            }
+            Commande::Suivant => json!({ "type": "command", "command": "skip_next" }),
+        })
     }
 
     fn lire_position(&mut self, position: &Value) {
@@ -136,7 +177,7 @@ impl Etat {
                 self.compte_relie = true;
                 self.lire_statut(evenement);
                 self.lire_contexte(evenement);
-                self.morceau = lire_morceau(&evenement["item"]);
+                self.changer_morceau(lire_morceau(&evenement["item"]));
                 let qualite = &evenement["audio_quality"];
                 self.qualite = qualite["tier"]
                     .as_str()
@@ -148,7 +189,10 @@ impl Etat {
             "options_changed" => self.lire_options(&evenement["options"]),
             "context_changed" => self.lire_contexte(evenement),
             "track_changed" => {
-                self.morceau = lire_morceau(&evenement["item"]);
+                self.changer_morceau(lire_morceau(&evenement["item"]));
+                // La position de l'ancien morceau ne dit rien de la fin de celui-ci.
+                self.position_ms = 0;
+                self.position_date_ms = maintenant_ms();
                 // Le statut suit juste après : d'ici là, le nouveau morceau n'est pas parti.
                 self.attente = Some(maintenant_ms());
             }
@@ -156,7 +200,8 @@ impl Etat {
             "position_sync" => self.lire_position(&evenement["position"]),
             "volume_changed" => self.lire_volume(evenement),
             "queue_changed" => {
-                self.file = lire_liste(&evenement["upcoming"]);
+                let file = lire_file(&evenement["upcoming"]);
+                self.ordonner(|o| o.recevoir(file));
                 self.historique = lire_liste(&evenement["previous"]);
             }
             "command_result" => self.erreur = None,
@@ -180,6 +225,10 @@ impl Etat {
 
     fn lire_options(&mut self, options: &Value) {
         if let Some(aleatoire) = options["shuffle"].as_bool() {
+            if aleatoire != self.aleatoire {
+                // Toute la file change.
+                self.ordonner(Ordre::oublier);
+            }
             self.aleatoire = aleatoire;
         }
         match options["repeat"].as_str() {
@@ -198,9 +247,23 @@ impl Etat {
             album: format!("Album fictif {}", n % 5 + 1),
             album_uri: format!("demo:album:{}", n % 5),
             duree_ms: 214_000,
+            uri: format!("demo:titre:{n}"),
             ..Morceau::default()
         };
+        let file: Vec<Morceau> = (1..=10)
+            .map(|n| morceau(format!("Prochain morceau {n}"), n))
+            .collect();
+        let mut ordre = Ordre::default();
+        ordre.recevoir(
+            file.iter()
+                .map(|m| Entree {
+                    uid: m.uri.clone(),
+                    morceau: m.clone(),
+                })
+                .collect(),
+        );
         Self {
+            ordre: Arc::new(ordre),
             connecte: true,
             compte_relie: true,
             en_lecture: true,
@@ -220,9 +283,7 @@ impl Etat {
             volume: 60,
             qualite: Some(("very_high".into(), None)),
             contexte: "demo:Playlist:2".into(),
-            file: (1..=10)
-                .map(|n| morceau(format!("Prochain morceau {n}"), n))
-                .collect(),
+            file,
             historique: (1..=8)
                 .map(|n| morceau(format!("Morceau écouté {n}"), n + 1))
                 .collect(),
@@ -250,6 +311,21 @@ fn lire_liste(entrees: &Value) -> Vec<Morceau> {
         .into_iter()
         .flatten()
         .filter_map(|entree| lire_morceau(&entree["item"]))
+        .collect()
+}
+
+/// La file, avec l'identifiant de chaque titre. Sans lui, sa place en tient lieu.
+fn lire_file(entrees: &Value) -> Vec<Entree> {
+    let entrees = entrees.as_array().into_iter().flatten().enumerate();
+    entrees
+        .filter_map(|(i, entree)| {
+            let morceau = lire_morceau(&entree["item"])?;
+            let uid = match entree["uid"].as_str() {
+                Some(uid) if !uid.is_empty() => uid.to_string(),
+                _ => format!("{i} {}", morceau.uri),
+            };
+            Some(Entree { uid, morceau })
+        })
         .collect()
 }
 
@@ -360,6 +436,21 @@ impl Client {
         self.envoyer_json(json!({ "type": "command", "command": "add_to_queue", "uri": uri }));
     }
 
+    pub fn deplacer_file(&self, de: usize, vers: usize, uri: &str) {
+        let mut etat = self.etat.lock().unwrap();
+        etat.ordonner(|o| o.deplacer(de, vers, uri));
+    }
+
+    pub fn retirer_file(&self, rang: usize, uri: &str) {
+        let mut etat = self.etat.lock().unwrap();
+        etat.ordonner(|o| o.retirer(rang, uri));
+    }
+
+    /// Autre chose va être lancé : l'ordre choisi ne vaut plus.
+    pub fn oublier_ordre(&self) {
+        self.etat.lock().unwrap().ordonner(Ordre::oublier);
+    }
+
     fn activer(&self, commande: &str, actif: bool) {
         self.envoyer_json(json!({
             "type": "command", "command": commande, "enabled": actif
@@ -419,10 +510,21 @@ fn session(
     loop {
         loop {
             match commandes.try_recv() {
-                Ok(commande) => socket.send(Message::text(commande.to_string()))?,
+                Ok(commande) => {
+                    // Le titre suivant n'est peut-être pas celui que Soloist croit.
+                    let suivant = commande["command"] == "skip_next"
+                        && etat.lock().unwrap().ordonner(Ordre::suivant);
+                    if !suivant {
+                        socket.send(Message::text(commande.to_string()))?;
+                    }
+                }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => return Ok(()),
             }
+        }
+        let guide = etat.lock().unwrap().guider(maintenant_ms());
+        if let Some(commande) = guide {
+            socket.send(Message::text(commande.to_string()))?;
         }
 
         match socket.read() {
@@ -436,7 +538,7 @@ fn session(
                 rafraichir();
                 // La file n'est pas envoyée à la connexion : on la demande une fois.
                 if compte_relie && !file_demandee {
-                    let demande = json!({ "type": "command", "command": "get_queue", "limit": 10 });
+                    let demande = json!({ "type": "command", "command": "get_queue", "limit": 50 });
                     socket.send(Message::text(demande.to_string()))?;
                 }
                 file_demandee = compte_relie;
@@ -506,6 +608,46 @@ mod tests {
         );
         assert_eq!(etat.file.len(), 1);
         assert_eq!(etat.file[0].titre, "Suivant");
+    }
+
+    /// De la file reçue jusqu'aux commandes : on retire le titre suivant, le bon est ajouté.
+    #[test]
+    fn suit_l_ordre_choisi() {
+        let titre = |n: &str| {
+            json!({ "uri": n, "decorations": {
+                "identity": { "name": n }, "playback": { "duration_ms": 100_000 }
+            }})
+        };
+        let mut etat = Etat::default();
+        etat.appliquer(&json!({
+            "type": "playback_state", "status": "playing", "item": titre("a"),
+            "position": { "position_ms": 0, "timestamp_ms": 1_000_000, "speed": 1.0 }
+        }));
+        etat.appliquer(
+            &json!({ "type": "queue_changed", "previous": [], "upcoming": [
+                { "uid": "1", "item": titre("b") }, { "uid": "2", "item": titre("c") }
+            ]}),
+        );
+        assert_eq!(etat.guider(1_095_000), None);
+        etat.ordonner(|o| o.retirer(0, "b"));
+        assert_eq!(etat.file.len(), 1);
+        // Trop tôt, puis juste avant la fin.
+        assert_eq!(etat.guider(1_050_000), None);
+        let commande = etat.guider(1_095_000).unwrap();
+        assert_eq!(
+            (&commande["command"], &commande["uri"]),
+            (&json!("add_to_queue"), &json!("c"))
+        );
+        etat.appliquer(
+            &json!({ "type": "queue_changed", "previous": [], "upcoming": [
+                { "uid": "9", "item": titre("c") },
+                { "uid": "1", "item": titre("b") }, { "uid": "2", "item": titre("c") }
+            ]}),
+        );
+        assert_eq!(etat.guider(1_096_000), None);
+        etat.appliquer(&json!({ "type": "track_changed", "item": titre("c") }));
+        assert_eq!(etat.morceau.as_ref().unwrap().titre, "c");
+        assert!(etat.file.is_empty());
     }
 
     #[test]

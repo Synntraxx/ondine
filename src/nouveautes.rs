@@ -7,7 +7,27 @@ const FICHIER: &str = "version";
 type Nouveaute = (Icone, &'static str, &'static str);
 
 /// Les versions, la plus récente en premier. À compléter à chaque publication.
-const VERSIONS: [(&str, &[Nouveaute]); 9] = [
+const VERSIONS: [(&str, &[Nouveaute]); 10] = [
+    (
+        "0.9.6",
+        &[
+            (
+                Icone::File,
+                "Range ta file d'attente",
+                "Dans « À suivre », tire un titre pour le monter ou le descendre.",
+            ),
+            (
+                Icone::Corbeille,
+                "Retire un titre",
+                "La croix au bout de la ligne, ou le clic droit, l'enlève de la file.",
+            ),
+            (
+                Icone::Loupe,
+                "Recherche corrigée",
+                "Les premiers titres trouvés s'allument de nouveau sous la souris.",
+            ),
+        ],
+    ),
     (
         "0.9.5",
         &[

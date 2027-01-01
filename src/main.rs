@@ -12,6 +12,7 @@ mod compte;
 mod defilement;
 mod egaliseur;
 mod fenetre;
+mod file_attente;
 mod filtres;
 mod flou;
 mod images;
@@ -25,6 +26,7 @@ mod moteur;
 mod notifs;
 mod nouveautes;
 mod ondes;
+mod ordre;
 mod pages;
 mod paroles;
 mod pixels;
@@ -888,6 +890,7 @@ impl Ondine {
                 | Action::JouerTrouve(_)
         ) {
             self.aimes_lances = None;
+            self.client.oublier_ordre();
         }
         let r = reglages::actuels();
         if connecte && r.animations && !r.leger {
@@ -983,6 +986,8 @@ impl Ondine {
                 self.compte.lire_morceaux(uris, appareil);
             }
             Action::MettreEnFile(uri) => self.client.mettre_en_file(&uri),
+            Action::DeplacerFile(de, vers, uri) => self.client.deplacer_file(de, vers, &uri),
+            Action::RetirerFile(rang, uri) => self.client.retirer_file(rang, &uri),
             Action::Aimer(objet, aime) if connecte => self.compte.aimer(objet, aime),
             Action::Aimer(..) => {}
             Action::Charger(source) => self.compte.charger(&source),
@@ -1645,7 +1650,7 @@ fn en_cours_reduit(ui: &mut egui::Ui, etat: &Etat, donnees: &Donnees, actions: &
         peindre_pochette(ui, morceau.vignette.as_deref(), place, 6);
         menus::morceau(&reponse, morceau, None, donnees, actions);
         ui.add_space(8.0);
-        for morceau in &etat.file {
+        for (rang, morceau) in etat.file.iter().enumerate() {
             let (place, reponse) = pages::case_reduite(ui, &nom(morceau), false);
             if !ui.is_rect_visible(place) {
                 continue;
@@ -1654,7 +1659,7 @@ fn en_cours_reduit(ui: &mut egui::Ui, etat: &Etat, donnees: &Donnees, actions: &
             if reponse.clicked() && !morceau.uri.is_empty() {
                 actions.push(Action::Jouer(morceau.uri.clone()));
             }
-            menus::morceau(&reponse, morceau, None, donnees, actions);
+            menus::morceau_en_file(&reponse, morceau, rang, donnees, actions);
         }
     });
 }
@@ -1706,18 +1711,7 @@ fn en_cours(ui: &mut egui::Ui, etat: &Etat, donnees: &Donnees, actions: &mut Act
         ui.label(RichText::new("La file d'attente est vide.").color(theme::discret()));
         return;
     }
-    ui.spacing_mut().item_spacing.y = 2.0;
-    defilement::vertical(ui, "file", |ui, zone| {
-        defilement::rangees(ui, zone, 52.0, etat.file.len(), |ui, visibles| {
-            for morceau in &etat.file[visibles] {
-                let reponse = ligne_morceau(ui, morceau, actions);
-                if reponse.clicked() && !morceau.uri.is_empty() {
-                    actions.push(Action::Jouer(morceau.uri.clone()));
-                }
-                menus::morceau(&reponse, morceau, None, donnees, actions);
-            }
-        })
-    });
+    file_attente::liste(ui, &etat.file, donnees, actions);
 }
 
 /// Les noms des artistes, chacun menant à sa page, sur `lignes` lignes au plus.

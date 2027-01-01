@@ -56,6 +56,9 @@ pub enum Action {
         depart: String,
     },
     JouerSuite(Vec<String>),
+    /// D'un rang à un autre, dans la file d'attente.
+    DeplacerFile(usize, usize, String),
+    RetirerFile(usize, String),
     /// La même chose, depuis la page des titres aimés.
     JouerAimes(Vec<String>),
     JouerTout(String),
@@ -555,7 +558,7 @@ fn recherches_passees(
         );
         deux_lignes(ui, texte, &morceau.titre, "", theme::texte());
         sous_titre_artistes(ui, reponse.id, texte, morceau, actions);
-        if survolee && croix_popup(ui, zone) {
+        if survolee && croix(ui, zone, "Oublier") {
             actions.push(Action::OublierTrouve(morceau.uri.clone()));
         } else if reponse.clicked() {
             actions.push(Action::JouerTrouve(morceau.clone()));
@@ -581,7 +584,7 @@ fn recherches_passees(
         // Seule la ligne du haut sert : on la descend au milieu.
         let texte_zone = texte_zone.translate(vec2(0.0, 9.0));
         deux_lignes(ui, texte_zone, texte, "", theme::texte());
-        if survolee && croix_popup(ui, zone) {
+        if survolee && croix(ui, zone, "Oublier") {
             actions.push(Action::OublierRecherche(texte.clone()));
         } else if reponse.clicked() {
             actions.push(Action::Rechercher(texte.clone()));
@@ -602,8 +605,8 @@ fn ligne_popup(ui: &mut egui::Ui, hauteur: f32, nom: &str) -> (Rect, egui::Respo
     (zone, reponse)
 }
 
-/// La croix au bout d'une ligne du popup.
-fn croix_popup(ui: &mut egui::Ui, ligne: Rect) -> bool {
+/// La croix au bout d'une ligne.
+pub fn croix(ui: &mut egui::Ui, ligne: Rect, aide: &str) -> bool {
     let centre = pos2(ligne.right() - 22.0, ligne.center().y);
     let place = Rect::from_center_size(centre, Vec2::splat(26.0));
     let mut enfant = ui.new_child(
@@ -617,7 +620,7 @@ fn croix_popup(ui: &mut egui::Ui, ligne: Rect) -> bool {
         26.0,
         None,
         theme::discret(),
-        "Oublier",
+        aide,
     )
 }
 
@@ -1393,6 +1396,9 @@ pub fn liste(
         });
     }
 
+    // Seulement pour cette liste : ailleurs, rien ne couvre les titres.
+    ui.data_mut(|d| d.remove::<Rect>(egui::Id::unique("en-tête")));
+
     // En dernier, par-dessus les titres : ils se voient flous au travers.
     let id = egui::Id::unique("fond de l'en-tête");
     ui.interact(carte, id, Sense::click());
@@ -1850,6 +1856,23 @@ pub fn recherche(ui: &mut egui::Ui, etat: &Etat, donnees: &Donnees, actions: &mu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Sinon, sur la page suivante, les premiers titres ne s'allument plus sous la souris.
+    #[test]
+    fn l_en_tete_ne_reste_pas() {
+        let ctx = egui::Context::default();
+        let entree = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 700.0))),
+            ..egui::RawInput::default()
+        };
+        let mut sortie = ctx.run_ui(entree, |ui| {
+            let (etat, donnees) = (Etat::demo(), Donnees::default());
+            liste(ui, Source::Aimes, None, &etat, &donnees, &mut Vec::new());
+        });
+        sortie.textures_delta.clear();
+        let reste = ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique("en-tête")));
+        assert_eq!(reste, None);
+    }
 
     #[test]
     fn le_popup_tient_dans_la_fenetre() {

@@ -99,7 +99,20 @@ pub fn morceau(
 ) {
     egui::Popup::context_menu(reponse)
         .style(flou::style_menu)
-        .show(|ui| contenu_morceau(ui, morceau, playlist, donnees, actions));
+        .show(|ui| contenu_morceau(ui, morceau, playlist, None, donnees, actions));
+}
+
+/// Le même pour un titre de la file d'attente, qu'on peut en retirer.
+pub fn morceau_en_file(
+    reponse: &Response,
+    morceau: &Morceau,
+    rang: usize,
+    donnees: &Donnees,
+    actions: &mut Actions,
+) {
+    egui::Popup::context_menu(reponse)
+        .style(flou::style_menu)
+        .show(|ui| contenu_morceau(ui, morceau, None, Some(rang), donnees, actions));
 }
 
 /// Bouton « ••• » : le même menu, avec un clic gauche. Vrai tant qu'il est ouvert.
@@ -120,7 +133,7 @@ pub fn bouton_morceau(
     );
     egui::Popup::menu(&reponse)
         .style(flou::style_menu)
-        .show(|ui| contenu_morceau(ui, morceau, playlist, donnees, actions))
+        .show(|ui| contenu_morceau(ui, morceau, playlist, None, donnees, actions))
         .is_some()
 }
 
@@ -128,6 +141,7 @@ fn contenu_morceau(
     ui: &mut egui::Ui,
     morceau: &Morceau,
     playlist: Option<&Collection>,
+    rang: Option<usize>,
     donnees: &Donnees,
     actions: &mut Actions,
 ) {
@@ -140,6 +154,11 @@ fn contenu_morceau(
     if entree(ui, Icone::File, "Ajouter à la file d'attente") {
         actions.push(Action::MettreEnFile(morceau.uri.clone()));
         notifs::dire(Icone::File, "Ajouté à la file d'attente", &morceau.titre);
+    }
+    if let Some(rang) = rang
+        && entree(ui, Icone::Reduire, "Retirer de la file d'attente")
+    {
+        actions.push(Action::RetirerFile(rang, morceau.uri.clone()));
     }
     // Les fichiers locaux ne peuvent pas être ajoutés par ce moyen.
     let local = morceau.uri.starts_with("spotify:local:");

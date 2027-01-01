@@ -31,6 +31,7 @@
 - **Le mini lecteur** : une petite plaque de verre, toujours devant les autres fenêtres.
 - **Le minuteur de sommeil** : dans 30 minutes, à la fin du titre ou tous les soirs à 23 h.
 - **Les raccourcis clavier** : ils marchent depuis n'importe quelle application.
+- **Une file d'attente à ta main** : tire un titre pour le déplacer, une croix pour le retirer.
 - **Un spectre animé** qui suit vraiment le son, avec sa propre forme sur la page principale, la grande pochette et le plein écran.
 - **Le verre liquide** : lecteur, menus et boutons laissent voir ce qui passe dessous.
 - **Quatre styles** : le verre liquide, Frutiger Aero, Minecraft et GTA VI, avec trois décors animés pour chacun des trois derniers.
@@ -149,6 +150,8 @@ cargo test
 | `src/pages.rs` | Accueil, listes, artistes, compte |
 | `src/compte.rs` | Connexion et bibliothèque Spotify |
 | `src/soloist.rs` | Dialogue avec Soloist |
+| `src/ordre.rs` | Ordre choisi de la file d'attente |
+| `src/file_attente.rs` | La file à l'écran : tirer, retirer |
 | `src/spectre.rs` | Analyse du son pour le spectre |
 | `src/appareils.rs` | Appareils du compte Spotify |
 | `src/sorties.rs` | Multi-sortie |
